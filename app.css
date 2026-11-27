@@ -82,7 +82,15 @@ input{font:inherit;color:inherit;-webkit-user-select:text;user-select:text}
 .recent{position:absolute;left:16px;right:16px;will-change:transform,opacity}
 .panel h3{font-family:var(--sung);font-weight:600;font-size:15px;letter-spacing:.12em;padding:14px 0 4px;display:flex;justify-content:space-between;align-items:baseline}
 .panel h3 button{font-family:var(--hei);font-size:13px;letter-spacing:0;color:var(--muted);font-weight:400}
-.tx{display:flex;align-items:center;gap:12px;padding:11px 0;cursor:pointer}
+.tx{position:relative;overflow:hidden;cursor:pointer;touch-action:pan-y;-webkit-user-select:none;user-select:none}
+.txi{display:flex;align-items:center;gap:12px;padding:11px 0;will-change:transform;position:relative;z-index:1}
+/* 左滑露出的刪除鍵：寬度跟著手指長出來 */
+.tx-act{position:absolute;right:0;top:5px;bottom:5px;width:0;border-radius:12px;background:var(--warn);color:#fff;font-size:14px;font-weight:600;
+  display:flex;align-items:center;justify-content:center;overflow:hidden;white-space:nowrap;opacity:0;z-index:0;letter-spacing:.1em}
+.tx-act span{display:inline-block;transition:transform .3s cubic-bezier(.3,1.5,.5,1)}
+.tx-act.full{justify-content:flex-start;padding-left:22px}
+.tx-act.full span{transform:scale(1.08)}
+.tx.gone{transition:height .32s cubic-bezier(.3,.9,.3,1),opacity .25s,border-color .2s;overflow:hidden;opacity:0;border-top-color:transparent}
 .tx+.tx{border-top:1px solid var(--line)}
 .tx .sw{width:28px;height:19px;border-radius:5px;flex:none}
 .tx .m{flex:1;font-size:15px;min-width:0}
@@ -285,7 +293,8 @@ input{font:inherit;color:inherit;-webkit-user-select:text;user-select:text}
   .desk #dkList .dayhead:first-child{padding-top:0}
   .desk .bar{border-radius:10px;margin:0 -8px;padding:9px 8px;transition:background .15s}
   .desk .bar:hover{background:rgba(0,0,0,.03)}
-  .desk .tx{border-radius:10px;margin:0 -8px;padding:11px 8px;transition:background .15s}
+  .desk .tx{border-radius:10px;margin:0 -8px;transition:background .15s}
+  .desk .txi{padding:11px 8px}
   .desk .tx:hover{background:rgba(0,0,0,.03)}
   .desk .detail{position:static;opacity:1;transform:none;pointer-events:auto;max-height:none;overflow:visible;left:auto;right:auto;border-radius:0}
   .dk-keys{margin-top:28px;font-size:12px;color:#A9A7A2}

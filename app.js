@@ -167,7 +167,7 @@ function render() {
   }
   const mv = !!(g && g.moved) || scrolling || cards.some(c => springs.has(c.y));
   if (mv !== movingNow) { movingNow = mv; clearTimeout(mvT); if (mv) capsule.classList.add('moving'); else mvT = setTimeout(() => capsule.classList.remove('moving'), 160); }
-  renderDock(); renderMorph(); renderToast();
+  renderDock(); renderMorph(); renderToast(); renderRows();
 }
 
 /* ======================= 滾動（原生）與卡片手勢 ======================= */
@@ -232,7 +232,7 @@ function entryView(e, pov) {
 }
 function txHTML(e, pov, showDate = true) {
   const v = entryView(e, pov);
-  return `<div class="tx${e.id === st.newId ? ' new' : ''}" data-id="${e.id}"><i class="sw" style="background:${v.sw}"></i><div class="m"><div>${esc(v.title)}</div><small>${esc(v.sub)}${v.sub ? '　' : ''}${showDate ? when(e.at) : when(e.at).split(' ').pop()}</small></div><div class="r ${v.cls}">${v.amt}</div></div>`;
+  return `<div class="tx${e.id === st.newId ? ' new' : ''}" data-id="${e.id}"><div class="txi"><i class="sw" style="background:${v.sw}"></i><div class="m"><div>${esc(v.title)}</div><small>${esc(v.sub)}${v.sub ? '　' : ''}${showDate ? when(e.at) : when(e.at).split(' ').pop()}</small></div><div class="r ${v.cls}">${v.amt}</div></div><button class="tx-act" tabindex="-1" aria-label="刪除這筆"><span>刪除</span></button></div>`;
 }
 function fillRecent() {
   const list = st.entries.slice(0, 8);
@@ -255,9 +255,80 @@ function totals() {
   $('total').textContent = '¥' + yuan(t); $('spent').textContent = yuan(sp); $('monthName').textContent = monthName(st.ym);
 }
 document.addEventListener('click', e => {
-  const tx = e.target.closest('.tx[data-id]'); if (tx) return entryDialog(Number(tx.dataset.id));
+  if (performance.now() - swipeEnd < 350) return;                       // 剛滑完，這次點擊不算
+  const act = e.target.closest('.tx-act'); if (act) return swipeDelete(act.closest('.tx'));
+  const tx = e.target.closest('.tx[data-id]');
+  if (tx) { if (openRow) { closeRow(); return; } return entryDialog(Number(tx.dataset.id)); }
+  if (openRow && !e.target.closest('.tx')) closeRow();
   const o = e.target.closest('[data-open]'); if (o) openSheet(o.dataset.open, o);
 });
+
+/* ======================= 流水左滑刪除 ======================= */
+const ACT_W = 84;                                     // 停住時露出的按鈕寬度
+const rows = new Map();                               // el → { x: Spring }
+let openRow = null, sw = null, swipeEnd = 0;
+function rowState(el) { let r = rows.get(el); if (!r) { r = { x: new Spring(0, SP(.38, .86), .2) }; rows.set(el, r); } return r; }
+function renderRows() {
+  for (const [el, r] of rows) {
+    if (!el.isConnected) { rows.delete(el); continue; }
+    const x = r.x.v, inner = el.firstElementChild, act = el.lastElementChild, w = el.clientWidth;
+    inner.style.transform = x ? `translate3d(${x}px,0,0)` : '';
+    const open = Math.max(0, -x - 6);
+    act.style.width = open + 'px'; act.style.opacity = clamp(open / 30);
+    act.classList.toggle('full', -x > w * .62);
+    if (!springs.has(r.x) && x === 0 && !(sw && sw.el === el)) rows.delete(el);
+  }
+}
+function closeRow(except) { if (openRow && !openRow.isConnected) openRow = null; if (openRow && openRow !== except) { rowState(openRow).x.to(0, SP(.36, .9)); openRow = null; } }
+document.addEventListener('pointerdown', e => {
+  const el = e.target.closest('.tx[data-id]');
+  if (openRow && openRow.isConnected && !e.target.closest('.tx-act') && (!el || el !== openRow || !e.target.closest('.tx'))) swipeEnd = performance.now();   // 這次點擊只用來收起
+  if (!el || e.target.closest('.tx-act') || e.button > 0) { if (!e.target.closest('.tx-act')) closeRow(); return; }
+  closeRow(el);
+  sw = { el, id: e.pointerId, x0: e.clientX, y0: e.clientY, base: rowState(el).x.v, mode: null, tr: tracker() };
+  sw.tr.push(performance.now(), e.clientX);
+}, true);
+document.addEventListener('pointermove', e => {
+  if (!sw || e.pointerId !== sw.id) return;
+  const dx = e.clientX - sw.x0, dy = e.clientY - sw.y0;
+  if (!sw.mode) {
+    if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.2) { sw.mode = 'h'; sw.x0 = e.clientX; try { sw.el.setPointerCapture(e.pointerId); } catch {} }
+    else if (Math.abs(dy) > 8) { sw = null; return; }
+    else return;
+  }
+  e.preventDefault();
+  sw.tr.push(performance.now(), e.clientX);
+  const w = sw.el.clientWidth; let x = sw.base + (e.clientX - sw.x0);
+  x = x > 0 ? rubber(x, 40) : x < -w ? -w - rubber(-w - x, 30) : x;
+  const r = rowState(sw.el), wasFull = -r.x.v > w * .62; r.x.set(x);
+  if (!wasFull && -x > w * .62) navigator.vibrate?.(8);
+}, { passive: false });
+function endSwipe(e, cancel) {
+  if (!sw || (e && e.pointerId !== sw.id)) return; const s = sw; sw = null;
+  if (s.mode !== 'h') return;
+  swipeEnd = performance.now();
+  const r = rowState(s.el), w = s.el.clientWidth, x = r.x.v, vel = cancel ? 0 : s.tr.vel();
+  if (-x > w * .62 || (vel < -1400 && -x > ACT_W)) return swipeDelete(s.el);
+  if ((-x > ACT_W / 2 && vel < 500) || vel < -350) { r.x.to(-ACT_W, SP(.38, .8), vel); openRow = s.el; }
+  else { r.x.to(0, SP(.36, .86), vel); if (openRow === s.el) openRow = null; }
+}
+document.addEventListener('pointerup', e => endSwipe(e), true);
+document.addEventListener('pointercancel', e => endSwipe(e, true), true);
+async function swipeDelete(el) {
+  const id = Number(el.dataset.id), r = rowState(el), h = el.offsetHeight;
+  if (openRow === el) openRow = null;
+  if (!canWrite()) { r.x.to(0, SP(.36, .86)); return; }
+  r.x.to(-el.clientWidth, SP(.3, 1));
+  el.style.height = h + 'px'; el.offsetHeight; el.classList.add('gone'); el.style.height = '0px';
+  try {
+    await db.remove(id);
+    toast('已刪除'); await refresh(); if (page === 'stats' && mp.t === 1) drawStats();
+  } catch (err) {
+    el.classList.remove('gone'); el.style.height = '';
+    r.x.to(0, SP(.42, .78));
+    toast(err?.code === 'INSUFFICIENT' ? `刪除後${pname(err.pool)}會變成負數，先把錢劃轉回來再刪` : errText(err));
+  }
+}
 
 /* ======================= 底欄：液態水滴 ======================= */
 const capsule = $('capsule'), blob = $('blob'), plusBtn = $('plus');
