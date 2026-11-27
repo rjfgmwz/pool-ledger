@@ -1,0 +1,665 @@
+'use strict';
+/* ======================= 小工具 ======================= */
+const $ = id => document.getElementById(id);
+const db = window.LedgerDB;
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), lerp = (a, b, t) => a + (b - a) * t;
+const yuan = c => (c / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const yuan0 = c => (c / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
+const splitY = c => { const [a, b] = yuan(c).split('.'); return `¥${a}<small>.${b}</small>`; };
+const esc = s => String(s ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+const pad = n => String(n).padStart(2, '0');
+const ymOf = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+const ymShift = (ym, k) => { const [y, m] = ym.split('-').map(Number); return ymOf(new Date(y, m - 1 + k, 1)); };
+const MONTHS = ['一月', '二月', '三月', '四月', '五月', '六月', '七月', '八月', '九月', '十月', '十一月', '十二月'];
+const monthName = ym => MONTHS[Number(ym.slice(5)) - 1];
+const sameDay = (a, b) => a.toDateString() === b.toDateString();
+function when(iso) {
+  const d = new Date(iso), now = new Date(), y = new Date(now); y.setDate(now.getDate() - 1);
+  const t = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return sameDay(d, now) ? `今天 ${t}` : sameDay(d, y) ? `昨天 ${t}` : `${d.getMonth() + 1}月${d.getDate()}日 ${t}`;
+}
+function dayLabel(d) {
+  const now = new Date(), y = new Date(now); y.setDate(now.getDate() - 1);
+  const wk = '日一二三四五六'[d.getDay()];
+  return sameDay(d, now) ? '今天' : sameDay(d, y) ? '昨天' : `${d.getMonth() + 1}月${d.getDate()}日　星期${wk}`;
+}
+const toCents = s => { const v = Number(s); return Number.isFinite(v) ? Math.round(v * 100) : NaN; };
+
+/* ======================= 彈簧引擎 =======================
+   參數與 SwiftUI .spring(response, dampingFraction) 同義 */
+const SP = (r, d) => ({ k: (2 * Math.PI / r) ** 2, c: 4 * Math.PI * d / r });
+const springs = new Set(); let raf = 0, last = 0, dirty = true;
+class Spring {
+  constructor(v, cfg = SP(.45, .86), eps = .05) { this.v = v; this.t = v; this.vel = 0; this.eps = eps; this.k = cfg.k; this.c = cfg.c; }
+  to(t, cfg, vel) { if (cfg) { this.k = cfg.k; this.c = cfg.c; } if (vel != null) this.vel = vel; this.t = t; springs.add(this); kick(); return this; }
+  set(v) { this.v = this.t = v; this.vel = 0; springs.delete(this); kick(); }
+}
+function kick() { dirty = true; if (!raf) { last = performance.now(); raf = requestAnimationFrame(tick); } }
+function tick() {
+  const now = performance.now(), dt = clamp((now - last) / 1000, 0, 1 / 24); last = now;
+  const n = Math.max(1, Math.ceil(dt * 480)), h = dt / n;
+  for (let i = 0; i < n; i++) for (const s of springs) { const a = -s.k * (s.v - s.t) - s.c * s.vel; s.vel += a * h; s.v += s.vel * h; }
+  for (const s of springs) if (Math.abs(s.v - s.t) < s.eps && Math.abs(s.vel) < s.eps * 10) { s.v = s.t; s.vel = 0; springs.delete(s); }
+  render(); dirty = false;
+  raf = (springs.size || dirty) ? requestAnimationFrame(tick) : 0;
+}
+const rubber = (x, d) => (1 - 1 / (x * .55 / d + 1)) * d;
+const tracker = () => ({ s: [], push(t, y) { this.s.push({ t, y }); while (this.s.length > 2 && t - this.s[0].t > 90) this.s.shift(); },
+  vel() { const a = this.s[0], b = this.s[this.s.length - 1]; if (!a || !b || b.t <= a.t || performance.now() - b.t > 60) return 0; return (b.y - a.y) / (b.t - a.t) * 1000; } });
+
+/* ======================= 狀態 ======================= */
+const GLYPH = { food: '飯', ai: '智', team: '聚', misc: '雜', save: '存' };
+const GRAD = { food: 'linear-gradient(155deg,#2A6B56,#123E32)', ai: 'linear-gradient(155deg,#34407E,#1B2250)', team: 'linear-gradient(155deg,#923241,#5A1A25)',
+  misc: 'linear-gradient(155deg,#5D6167,#34373C)', save: 'linear-gradient(155deg,#E6D4AC,#B4975F)' };
+const SOLID = { food: '#2A6B56', ai: '#3A4689', team: '#923241', misc: '#5D6167', save: '#B4975F' };
+const st = { pools: [], bal: {}, tags: [], ym: ymOf(new Date()), entries: [], cache: new Map(), ready: false, busy: false, newId: null };
+const P = id => st.pools.find(p => p.id === id) || { id, name: id };
+const pname = id => P(id).name;
+const pnameHTML = id => esc(pname(id)).replace(/^ai/, '<span class="lt">ai</span>');
+const isCloud = db.mode === 'cloud';
+
+/* ======================= 版面 ======================= */
+const app = $('app'), scroller = $('scroller'), content = $('content'), head = $('head'), recent = $('recent'), detail = $('detail');
+const W = () => app.clientWidth, H = () => app.clientHeight;
+let TOP = 14, CARD_TOP = 106, DETAIL_TOP = 80, RECENT_TOP = 0, BOT = 12;
+const STEP = 62, CARD_H = 216;
+function metrics() {
+  const pr = $('safeProbe');
+  TOP = Math.max(pr.offsetHeight, 14); BOT = Math.max(parseFloat(getComputedStyle(pr).paddingBottom) || 0, 12);
+  CARD_TOP = TOP + 92; DETAIL_TOP = TOP + 66;
+  RECENT_TOP = CARD_TOP + Math.max(0, cards.length - 1) * STEP + CARD_H + 18;
+  head.style.top = (TOP + 14) + 'px'; $('topBtn').style.top = (TOP + 14) + 'px'; $('offline').style.top = (TOP + 4) + 'px';
+  recent.style.top = RECENT_TOP + 'px';
+  detail.style.top = (DETAIL_TOP + CARD_H + 14) + 'px';
+  detail.style.maxHeight = (H() - (DETAIL_TOP + CARD_H + 14) - 150 - 8) + 'px';
+  content.style.height = (RECENT_TOP + recent.offsetHeight + 110 + BOT) + 'px';
+}
+
+/* ---------- 卡片 ---------- */
+let cards = [];
+function buildCards() {
+  $('cards').innerHTML = '';
+  cards = st.pools.map((p, i) => {
+    const el = document.createElement('div');
+    el.className = `card k-${p.id}`;
+    el.innerHTML = `<i class="guil"></i><i class="sheen"></i><i class="shine"></i><div class="glyph">${GLYPH[p.id] || ''}</div>
+      <div class="row"><span class="n">${pnameHTML(p.id)}<span class="low">偏低</span></span><span class="a"></span></div>
+      <div class="foot"><div class="track"><i></i></div><div class="meta"><span class="m1"></span><span class="m2"></span></div></div>`;
+    $('cards').appendChild(el);
+    return { el, p, i, shine: el.querySelector('.shine'), aEl: el.querySelector('.a'), bar: el.querySelector('.track i'), m1: el.querySelector('.m1'), m2: el.querySelector('.m2'),
+      y: new Spring(0), s: new Spring(1, undefined, .0005), press: new Spring(1, SP(.3, .62), .0002),
+      rx: new Spring(0, SP(.35, .8), .01), ry: new Spring(0, SP(.35, .8), .01), num: new Spring(st.bal[p.id] || 0, SP(.9, 1), .3), shown: null, key: '' };
+  });
+  metrics();
+  cards.forEach((c, i) => c.y.set(CARD_TOP + i * STEP));
+}
+function poolMonth(id) {
+  let inn = 0, spent = 0, out = 0;
+  for (const e of st.entries) for (const l of e.lines) if (l.pool_id === id) {
+    if (l.amount > 0) inn += l.amount; else if (e.kind === 'expense') spent -= l.amount; else out -= l.amount;
+  }
+  const bal = st.bal[id] || 0, base = bal + spent + out;
+  return { inn, spent, out, bal, base };
+}
+function paintCard(c) {
+  const id = c.p.id, v = Math.round(c.num.v), m = poolMonth(id);
+  const key = v + '|' + m.base + '|' + m.spent + '|' + m.inn;
+  if (key === c.key) return; c.key = key;
+  c.aEl.innerHTML = splitY(v);
+  const frac = m.base > 0 ? clamp(v / m.base) : 0;
+  c.bar.style.transform = `scaleX(${frac})`;
+  if (id === 'save') { c.m1.textContent = '累計存下'; c.m2.textContent = m.inn ? `本月存入 ${yuan(m.inn)}` : '本月尚未存入'; }
+  else { c.m1.textContent = `已用 ${yuan(m.spent)}`; c.m2.textContent = m.base ? `本月可用 ${yuan(m.base)}` : '尚未存入'; }
+  c.el.classList.toggle('is-low', id !== 'save' && m.base > 0 && v < m.base * .2);
+}
+
+let mode = 'stack', sel = null, gen = 0;
+const off = new Spring(0, SP(.35, .9), .05), headO = new Spring(1, SP(.35, 1), .001), recentO = new Spring(1, SP(.4, 1), .001), detailO = new Spring(0, SP(.45, .9), .001);
+function layout() {
+  const g = ++gen, later = (ms, f) => setTimeout(() => { if (g === gen) f(); }, ms);
+  $('topBtn').classList.toggle('on', mode === 'detail'); app.classList.toggle('is-detail', mode === 'detail');
+  if (mode === 'stack') {
+    cards.forEach((c, i) => later(i * 10, () => { c.y.to(CARD_TOP + i * STEP, SP(.36, .82)); c.s.to(1, SP(.34, .85)); }));
+    detailO.to(0, SP(.18, 1)); later(35, () => { headO.to(1, SP(.3, 1)); recentO.to(1, SP(.36, .9)); });
+  } else {
+    const s0 = scroller.scrollTop; if (s0) { scroller.scrollTop = 0; off.set(-s0); off.to(0, SP(.35, .9)); }
+    sel.y.to(DETAIL_TOP, SP(.35, .8)); sel.s.to(1);
+    cards.filter(c => c !== sel).forEach((c, k) => later(12 + k * 14, () => { c.y.to(H() - 150 - BOT + k * 10, SP(.4, .86)); c.s.to(.93 + k * .014, SP(.36, .9)); }));
+    headO.to(0, SP(.18, 1)); recentO.to(0, SP(.22, 1)); later(55, () => detailO.to(1, SP(.36, .88)));
+  }
+  kick();
+}
+
+/* ======================= 渲染：只寫 transform / opacity ======================= */
+let movingNow = false, mvT;
+function render() {
+  content.style.transform = off.v ? `translate3d(0,${off.v}px,0)` : '';
+  const over = mode === 'stack' ? Math.max(0, -scroller.scrollTop) : 0;
+  for (const c of cards) {
+    const y = c.y.v + over * c.i * .24, s = c.s.v * c.press.v;
+    c.el.style.transform = `perspective(1100px) translate3d(0,${y}px,0) rotateX(${c.rx.v}deg) rotateY(${c.ry.v}deg) scale(${s})`;
+    c.el.style.zIndex = c.i + 1;
+    c.shine.style.opacity = clamp((1 - c.press.v) / .03) * .9;
+    paintCard(c);
+  }
+  head.style.opacity = headO.v; head.style.transform = `translate3d(0,${(1 - headO.v) * -12}px,0)`;
+  recent.style.opacity = recentO.v; recent.style.transform = `translate3d(0,${(1 - recentO.v) * 80 + over * .96}px,0)`;
+  recent.style.pointerEvents = recentO.t > .5 ? 'auto' : 'none';
+  detail.style.opacity = detailO.v; detail.style.transform = `translate3d(0,${(1 - detailO.v) * 28}px,0) scale(${.97 + .03 * detailO.v})`;
+  detail.style.pointerEvents = detailO.t > .5 ? 'auto' : 'none';
+  const mv = !!(g && g.moved) || scrolling || cards.some(c => springs.has(c.y));
+  if (mv !== movingNow) { movingNow = mv; clearTimeout(mvT); if (mv) capsule.classList.add('moving'); else mvT = setTimeout(() => capsule.classList.remove('moving'), 160); }
+  renderDock(); renderMorph(); renderToast();
+}
+
+/* ======================= 滾動（原生）與卡片手勢 ======================= */
+let scrolling = false, scrollT;
+scroller.addEventListener('scroll', () => { scrolling = true; clearTimeout(scrollT); scrollT = setTimeout(() => { scrolling = false; kick(); }, 140); kick(); }, { passive: true });
+let g = null;
+content.addEventListener('pointerdown', e => {
+  if (mp.t > 0) return;
+  const el = e.target.closest('.card'), c = el ? cards.find(x => x.el === el) : null;
+  if (!c) return;
+  g = { y0: e.clientY, x0: e.clientX, tr: tracker(), moved: false, card: c, cy0: c.y.v, wasScrolling: scrolling };
+  g.tr.push(performance.now(), e.clientY);
+  if (!scrolling) {
+    const r = el.getBoundingClientRect(), rx = (e.clientX - r.left) / r.width, ry = (e.clientY - r.top) / r.height;
+    el.style.setProperty('--mx', rx * 100 + '%'); el.style.setProperty('--my', ry * 100 + '%');
+    c.press.to(.972, SP(.22, .9)); c.rx.to((.5 - ry) * 7); c.ry.to((rx - .5) * 5);
+  }
+  if (mode === 'detail' && c === sel) content.setPointerCapture(e.pointerId);
+  kick();
+});
+content.addEventListener('pointermove', e => {
+  if (!g) return;
+  let dy = e.clientY - g.y0; const dx = e.clientX - g.x0; g.tr.push(performance.now(), e.clientY);
+  if (!g.moved && Math.hypot(dx, dy) > 7) { g.moved = true; g.y0 = e.clientY; dy = 0; g.card.press.to(1); g.card.rx.to(0); g.card.ry.to(0); }
+  if (g.moved && mode === 'detail' && g.card === sel) sel.y.set(g.cy0 + (dy > 0 ? dy * .85 : -rubber(-dy, 50)));
+});
+function endG(e, cancel) {
+  if (!g) return; const d = g; g = null;
+  d.card.press.to(1, SP(.4, .55)); d.card.rx.to(0); d.card.ry.to(0);
+  if (!d.moved && !cancel) {
+    if (d.wasScrolling) return kick();
+    if (mode === 'stack') openDetail(d.card); else { mode = 'stack'; layout(); }
+    return;
+  }
+  if (mode === 'detail' && d.card === sel) {
+    const vel = d.tr.vel(), dy = e ? e.clientY - d.y0 : 0;
+    if (dy > 90 || vel > 650) { sel.y.vel = vel; mode = 'stack'; layout(); } else sel.y.to(DETAIL_TOP, SP(.32, .8), vel);
+  }
+}
+content.addEventListener('pointerup', e => endG(e));
+content.addEventListener('pointercancel', e => endG(e, true));
+function openDetail(c) { mode = 'detail'; sel = c; fillDetail(); layout(); }
+
+/* ======================= 流水列表 ======================= */
+function entryView(e, pov) {
+  const L = e.lines;
+  if (e.kind === 'expense') {
+    const l = L[0];
+    return { sw: GRAD[l.pool_id], title: e.note || e.tag || '支出', sub: [pname(l.pool_id), e.tag && e.note ? e.tag : ''].filter(Boolean).join('　'), amt: `−${yuan(-l.amount)}`, cls: '' };
+  }
+  if (e.kind === 'income') {
+    const total = L.reduce((s, l) => s + l.amount, 0), mine = pov ? L.find(l => l.pool_id === pov) : null;
+    const sub = L.length === 1 ? pname(L[0].pool_id) : `拆入 ${L.length} 個池`;
+    return { sw: L.length === 1 ? GRAD[L[0].pool_id] : 'conic-gradient(from 200deg,#2A6B56,#34407E,#923241,#5D6167,#B4975F,#2A6B56)', title: e.note || '收入', sub,
+      amt: `+${yuan(mine ? mine.amount : total)}`, cls: 'in' };
+  }
+  const from = L.find(l => l.amount < 0), to = L.find(l => l.amount > 0);
+  let amt = yuan(to.amount), cls = 'mv';
+  if (pov === from.pool_id) { amt = `−${yuan(to.amount)}`; cls = ''; } else if (pov === to.pool_id) { amt = `+${yuan(to.amount)}`; cls = 'in'; }
+  return { sw: `linear-gradient(90deg,${SOLID[from.pool_id]} 50%,${SOLID[to.pool_id]} 50%)`, title: e.note || '劃轉', sub: `${pname(from.pool_id)} → ${pname(to.pool_id)}`, amt, cls };
+}
+function txHTML(e, pov, showDate = true) {
+  const v = entryView(e, pov);
+  return `<div class="tx${e.id === st.newId ? ' new' : ''}" data-id="${e.id}"><i class="sw" style="background:${v.sw}"></i><div class="m"><div>${esc(v.title)}</div><small>${esc(v.sub)}${v.sub ? '　' : ''}${showDate ? when(e.at) : when(e.at).split(' ').pop()}</small></div><div class="r ${v.cls}">${v.amt}</div></div>`;
+}
+function fillRecent() {
+  const list = st.entries.slice(0, 8);
+  $('recentList').innerHTML = list.length ? list.map(e => txHTML(e)).join('') :
+    `<div class="empty">${Object.values(st.bal).some(Boolean) ? '這個月還沒有流水。' : '五個池都還是空的。<br>先記一筆收入，把錢分進池子。'}<button data-open="income">記一筆收入</button></div>`;
+  $('seeAll').hidden = st.entries.length <= 8;
+  metrics();
+}
+function fillDetail() {
+  if (!sel) return;
+  const id = sel.p.id, m = poolMonth(id);
+  $('dIn').textContent = yuan(m.inn); $('dOut').textContent = yuan(m.spent); $('dBal').textContent = yuan(m.bal);
+  const list = st.entries.filter(e => e.lines.some(l => l.pool_id === id));
+  $('dList').innerHTML = '<h3><span>本月流水</span></h3>' + (list.length ? list.map(e => txHTML(e, id)).join('') : '<div class="empty">這個月還沒有動過這個池。</div>');
+  $('dRecord').textContent = id === 'save' ? '從存款池花錢' : '從此池記一筆';
+}
+function totals() {
+  const t = Object.values(st.bal).reduce((a, b) => a + b, 0);
+  const sp = st.entries.filter(e => e.kind === 'expense').reduce((s, e) => s - e.lines[0].amount, 0);
+  $('total').textContent = '¥' + yuan(t); $('spent').textContent = yuan(sp); $('monthName').textContent = monthName(st.ym);
+}
+document.addEventListener('click', e => {
+  const tx = e.target.closest('.tx[data-id]'); if (tx) return entryDialog(Number(tx.dataset.id));
+  const o = e.target.closest('[data-open]'); if (o) openSheet(o.dataset.open, o);
+});
+
+/* ======================= 底欄：液態水滴 ======================= */
+const capsule = $('capsule'), blob = $('blob'), plusBtn = $('plus');
+const bx = new Spring(0, SP(.3, .78), .1), bo = new Spring(0, SP(.3, 1), .002), capS = new Spring(1, SP(.32, .6), .0003), plusS = new Spring(1, SP(.32, .55), .0003);
+const capBtns = [...capsule.querySelectorAll('button')];
+let capG = null;
+const capLocal = e => { const r = capsule.getBoundingClientRect(); return clamp(e.clientX - r.left, 4, r.width - 4); };
+const btnAt = x => { const r = capsule.getBoundingClientRect(); return capBtns.find(b => { const q = b.getBoundingClientRect(); return x + r.left >= q.left && x + r.left <= q.right; }); };
+const btnCenter = b => { const q = b.getBoundingClientRect(), r = capsule.getBoundingClientRect(); return q.left - r.left + q.width / 2; };
+capsule.addEventListener('pointerdown', e => {
+  const b = btnAt(capLocal(e)); if (!b) return;
+  capG = { btn: b }; if (bo.v < .05) bx.set(btnCenter(b)); else bx.to(btnCenter(b));
+  bo.to(1, SP(.28, .7)); capS.to(1.045, SP(.3, .55)); capsule.setPointerCapture(e.pointerId);
+});
+capsule.addEventListener('pointermove', e => { if (!capG) return; const x = capLocal(e); bx.to(x, SP(.22, .8)); capG.btn = btnAt(x) || capG.btn; });
+capsule.addEventListener('pointerup', () => {
+  if (!capG) return; const b = capG.btn; capG = null;
+  bx.to(btnCenter(b), SP(.3, .75)); capS.to(1, SP(.4, .5)); setTimeout(() => bo.to(0, SP(.45, 1)), 140);
+  openSheet(b.dataset.page, b);
+});
+capsule.addEventListener('pointercancel', () => { capG = null; bo.to(0); capS.to(1); });
+function renderDock() {
+  const bw = (capsule.clientWidth - 8) / capBtns.length; blob.style.width = bw + 'px';
+  const sq = 1 + Math.min(.18, Math.abs(bx.vel) / 4000), sc = .72 + .28 * bo.v;
+  blob.style.transform = `translate3d(${bx.v - bw / 2}px,0,0) scale(${sc * sq},${sc / sq})`; blob.style.opacity = bo.v;
+  capsule.style.transform = `scale(${capS.v})`;
+}
+plusBtn.addEventListener('pointerdown', () => plusS.to(1.12, SP(.28, .55)));
+plusBtn.addEventListener('pointerleave', () => plusS.to(1));
+plusBtn.addEventListener('click', () => { plusS.to(1, SP(.4, .6)); openSheet('record', plusBtn, { pool: mode === 'detail' ? sel.p.id : null }); });
+
+/* ======================= 變形面板 ======================= */
+const morph = $('morph'), sheetIn = $('sheetIn'), tint = $('tint'), mplus = $('mplus'), scrim = $('scrim');
+const mp = new Spring(0, SP(.5, .84), .0005), md = new Spring(0, SP(.45, .9), .1);
+let sheetH = 600, fromR = { l: 0, t: 0, w: 64, h: 64, r: 32 }, originEl = null, darkOrigin = true, page = null;
+const TITLES = { record: '記一筆', transfer: '劃轉', income: '收入', stats: '統計', menu: '設定' };
+function measure() {
+  sheetIn.style.width = (W() - 16) + 'px';
+  const maxH = H() - TOP - 24;
+  sheetIn.style.height = page === 'stats' ? Math.min(maxH, 760) + 'px' : '';
+  sheetH = Math.min(sheetIn.offsetHeight, maxH);
+  if (page !== 'stats' && sheetIn.offsetHeight > maxH) sheetIn.style.height = maxH + 'px';
+  const ar = app.getBoundingClientRect(), r = (originEl || plusBtn).getBoundingClientRect();
+  fromR = { l: r.left - ar.left, t: r.top - ar.top, w: r.width, h: r.height, r: Math.min(r.height / 2, 32) };
+}
+function renderMorph() {
+  const p = mp.v, vis = !(p < .002 && mp.t === 0);
+  morph.style.visibility = vis ? 'visible' : 'hidden';
+  plusBtn.style.opacity = vis && darkOrigin ? 0 : 1;
+  plusBtn.style.transform = `scale(${plusS.v})`;
+  if (!vis) { scrim.style.opacity = 0; scrim.style.pointerEvents = 'none'; return; }
+  const toR = { l: 8, t: H() - 8 - sheetH, w: W() - 16, h: sheetH }, pw = clamp(p, 0, 1.06);
+  const w = lerp(fromR.w, toR.w, clamp(p * 1.15, 0, 1.02)), h = lerp(fromR.h, toR.h, pw);
+  const l = lerp(fromR.l + fromR.w / 2, toR.l + toR.w / 2, pw) - w / 2, t = lerp(fromR.t + fromR.h, toR.t + toR.h, pw) - h + md.v;
+  morph.style.width = w + 'px'; morph.style.height = h + 'px';
+  morph.style.borderRadius = lerp(fromR.r, 40, clamp(p)) + 'px';
+  morph.style.transform = `translate3d(${l}px,${t}px,0)`;
+  tint.style.opacity = darkOrigin ? 1 - clamp(p / .55) : 0; mplus.style.opacity = darkOrigin ? 1 - clamp(p / .2) : 0;
+  const co = clamp((p - .3) / .5);
+  sheetIn.style.opacity = co;
+  sheetIn.style.transform = `translate3d(${(w - toR.w) / 2}px,${h - toR.h}px,0) scale(${lerp(.94, 1, co)})`;
+  scrim.style.opacity = clamp(p) * .3 * (1 - clamp(md.v / 600));
+  scrim.style.pointerEvents = mp.t === 1 ? 'auto' : 'none';
+}
+function openSheet(name, origin, opts = {}) {
+  if (!st.ready) return;
+  if (['record', 'transfer', 'income'].includes(name) && !canWrite()) return;
+  page = name; originEl = origin || plusBtn; darkOrigin = originEl === plusBtn;
+  document.querySelectorAll('.page').forEach(s => s.classList.toggle('on', s.dataset.page === name));
+  $('sheetTitle').textContent = TITLES[name];
+  $('dateWrap').style.visibility = ['record', 'transfer', 'income'].includes(name) ? 'visible' : 'hidden';
+  setDate(null);
+  ({ record: initRecord, transfer: initTransfer, income: initIncome, stats: initStats, menu: initMenu })[name](opts);
+  measure(); md.set(0); mp.to(1, SP(.52, .8));
+}
+function closeSheet(vel = 0) { document.activeElement?.blur?.(); mp.to(0, SP(.46, .93)); md.to(0, SP(.46, .93), vel); }
+document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => closeSheet());
+scrim.onclick = () => closeSheet();
+let sd = null;
+$('grabzone').addEventListener('pointerdown', e => { if (e.target.closest('button,label')) return; sd = { y0: e.clientY, tr: tracker() }; sd.tr.push(performance.now(), e.clientY); $('grabzone').setPointerCapture(e.pointerId); });
+$('grabzone').addEventListener('pointermove', e => { if (!sd) return; sd.tr.push(performance.now(), e.clientY); const dy = e.clientY - sd.y0; md.set(dy > 0 ? dy : -rubber(-dy, 40)); });
+$('grabzone').addEventListener('pointerup', e => { if (!sd) return; const dy = e.clientY - sd.y0, v = sd.tr.vel(); sd = null; if (dy > 110 || v > 650) closeSheet(v); else md.to(0, SP(.4, .82), v); });
+
+/* 日期：預設今天，可改成過去的日子補記 */
+let pickedDate = null;
+function setDate(d) {
+  pickedDate = d; const today = new Date();
+  $('dateInput').max = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+  if (!d) { $('dateText').textContent = '今天'; $('dateInput').value = $('dateInput').max; return; }
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  $('dateText').textContent = sameDay(d, y) ? '昨天' : `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+$('dateInput').addEventListener('change', e => {
+  const v = e.target.value; if (!v) return setDate(null);
+  const [y, m, d] = v.split('-').map(Number), now = new Date(), t = new Date(y, m - 1, d, now.getHours(), now.getMinutes());
+  setDate(sameDay(t, now) ? null : t);
+});
+const entryTime = () => pickedDate || new Date();
+
+/* ---------- 數字鍵盤 ---------- */
+const BACKSPACE = '<svg class="ico" viewBox="0 0 24 24"><path d="M9 6h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9l-5-6z"/><path d="m12 10 4 4m0-4-4 4"/></svg>';
+const keypads = {};
+document.querySelectorAll('[data-keys]').forEach(k => {
+  const name = k.dataset.keys;
+  k.innerHTML = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(x => `<button data-k="${x}" aria-label="${x === '⌫' ? '刪除' : x}">${x === '⌫' ? BACKSPACE : x}</button>`).join('');
+  keypads[name] = { value: '', onChange: () => {} };
+  k.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return; const kp = keypads[name]; let a = kp.value; const key = b.dataset.k;
+    if (key === '⌫') a = a.slice(0, -1);
+    else if (key === '.') { if (!a.includes('.')) a = (a || '0') + '.'; }
+    else { if (/\.\d\d$/.test(a) || a.replace('.', '').length >= 7) return shake(kp.amtEl); a = (a === '0' ? '' : a) + key; }
+    kp.value = a; kp.onChange(true);
+  });
+});
+function shake(el) { el?.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-9px)' }, { transform: 'translateX(7px)' }, { transform: 'translateX(-4px)' }, { transform: 'translateX(2px)' }, { transform: 'translateX(0)' }], { duration: 380, easing: 'ease-out' }); }
+function bump(el) { el.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.045)' }, { transform: 'scale(1)' }], { duration: 220, easing: 'cubic-bezier(.3,1.4,.5,1)' }); }
+const chipHTML = (p, extra = '') => `<button class="chip ${extra}" data-p="${p.id}" style="background:${GRAD[p.id]};${p.id === 'save' ? 'color:#2B2315' : ''}"><span>${pnameHTML(p.id)}</span><small>${yuan(st.bal[p.id] || 0)}</small></button>`;
+
+/* ---------- 記一筆 ---------- */
+const rec = { pool: 'food', tag: '' };
+function initRecord(o) {
+  rec.pool = o.pool || rec.pool || 'food'; rec.tag = ''; $('recNote').value = '';
+  keypads.rec.value = ''; keypads.rec.amtEl = $('recAmt'); keypads.rec.onChange = drawRecord;
+  drawRecord();
+  requestAnimationFrame(() => $('recChips').querySelector('.on')?.scrollIntoView({ inline: 'nearest', block: 'nearest' }));
+}
+function drawRecord(pressed) {
+  const v = toCents(keypads.rec.value || '0'), b = st.bal[rec.pool] || 0, over = v > b;
+  $('recChips').innerHTML = st.pools.map(p => chipHTML(p, p.id === rec.pool ? 'on' : '')).join('');
+  $('recV').innerHTML = `<small>¥</small>${keypads.rec.value || '0'}`;
+  const was = $('recAmt').classList.contains('over'); $('recAmt').classList.toggle('over', over);
+  $('recHint').innerHTML = over ? `${pnameHTML(rec.pool)}只剩 ${yuan(b)}<br>可先從別的池劃轉過來` : v > 0 ? `記下後<br>${pnameHTML(rec.pool)}剩 ${yuan(b - v)}` : `${pnameHTML(rec.pool)}<br>現有 ${yuan(b)}`;
+  $('recGo').disabled = !(v > 0) || over || st.busy;
+  const tags = st.tags.filter(t => t.pool_id === rec.pool);
+  $('recTags').innerHTML = tags.map(t => `<span class="${t.name === rec.tag ? 'on' : ''}" data-t="${esc(t.name)}">${esc(t.name)}</span>`).join('') + `<span data-add>＋ 標籤</span>`;
+  if (pressed === true) { if (!was && over) shake($('recAmt')); else bump($('recV')); }
+}
+$('recChips').addEventListener('click', e => { const c = e.target.closest('.chip'); if (!c) return; rec.pool = c.dataset.p; rec.tag = ''; drawRecord(); c.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' }); });
+$('recTags').addEventListener('click', e => {
+  const t = e.target.closest('[data-t]'); if (t) { rec.tag = rec.tag === t.dataset.t ? '' : t.dataset.t; return drawRecord(); }
+  const add = e.target.closest('[data-add]'); if (!add) return;
+  const inp = document.createElement('input'); inp.placeholder = '新標籤'; inp.maxLength = 12; inp.enterKeyHint = 'done';
+  add.replaceWith(inp); inp.focus();
+  const done = async () => {
+    const name = inp.value.trim(); inp.onblur = null;
+    if (name) { try { await db.addTag(rec.pool, name); st.tags = await db.tags(); rec.tag = name; } catch (err) { toast(errText(err)); } }
+    drawRecord();
+  };
+  inp.onblur = done; inp.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); inp.blur(); } };
+});
+$('recGo').onclick = () => {
+  const v = toCents(keypads.rec.value); const p = rec.pool;
+  save(() => db.post('expense', [{ pool: p, amount: -v }], $('recNote').value.trim(), rec.tag, entryTime()), `已記下　${pname(p)} −${yuan(v)}`);
+};
+
+/* ---------- 劃轉 ---------- */
+const tr = { from: 'food', to: 'team' };
+function initTransfer(o) {
+  tr.from = o.from || (mode === 'detail' ? sel.p.id : tr.from); if (tr.to === tr.from) tr.to = st.pools.find(p => p.id !== tr.from).id;
+  $('trNote').value = ''; keypads.tr.value = ''; keypads.tr.amtEl = $('trAmt'); keypads.tr.onChange = drawTransfer; drawTransfer();
+}
+function drawTransfer(pressed) {
+  const v = toCents(keypads.tr.value || '0'), b = st.bal[tr.from] || 0, over = v > b;
+  $('trFrom').innerHTML = st.pools.map(p => chipHTML(p, p.id === tr.from ? 'on' : '')).join('');
+  $('trTo').innerHTML = st.pools.map(p => chipHTML(p, p.id === tr.to ? 'on' : p.id === tr.from ? 'off' : '')).join('');
+  $('trV').innerHTML = `<small>¥</small>${keypads.tr.value || '0'}`;
+  const was = $('trAmt').classList.contains('over'); $('trAmt').classList.toggle('over', over);
+  $('trHint').innerHTML = over ? `${pnameHTML(tr.from)}只剩 ${yuan(b)}` : v > 0 ? `${pnameHTML(tr.from)}剩 ${yuan(b - v)}<br>${pnameHTML(tr.to)}變成 ${yuan((st.bal[tr.to] || 0) + v)}` : `${pnameHTML(tr.from)} → ${pnameHTML(tr.to)}`;
+  $('trGo').disabled = !(v > 0) || over || st.busy;
+  if (pressed === true) { if (!was && over) shake($('trAmt')); else bump($('trV')); }
+}
+$('trFrom').addEventListener('click', e => { const c = e.target.closest('.chip'); if (!c) return; tr.from = c.dataset.p; if (tr.to === tr.from) tr.to = st.pools.find(p => p.id !== tr.from).id; drawTransfer(); });
+$('trTo').addEventListener('click', e => { const c = e.target.closest('.chip'); if (!c) return; tr.to = c.dataset.p; drawTransfer(); });
+$('trGo').onclick = async () => {
+  const v = toCents(keypads.tr.value), f = tr.from, t = tr.to;
+  if (f === 'save' && !(await ask('從存款池取錢', `確定要從存款池轉出 ¥${yuan(v)} 到${pname(t)}嗎？`, '轉出'))) return;
+  save(() => db.post('transfer', [{ pool: f, amount: -v }, { pool: t, amount: v }], $('trNote').value.trim(), '', entryTime()), `已劃轉　${pname(f)} → ${pname(t)} ${yuan(v)}`);
+};
+
+/* ---------- 收入（可拆到多個池） ---------- */
+function initIncome() {
+  $('incRows').innerHTML = st.pools.map(p => `<label class="inc-row"><i style="background:${GRAD[p.id]}"></i><span class="nm">${pnameHTML(p.id)}</span><small>現有 ${yuan(st.bal[p.id] || 0)}</small>
+    <input inputmode="decimal" placeholder="0" data-p="${p.id}" enterkeyhint="next" autocomplete="off"></label>`).join('');
+  $('incNote').value = ''; drawIncome();
+}
+function incLines() {
+  const lines = []; let bad = false;
+  $('incRows').querySelectorAll('input').forEach(i => {
+    const s = i.value.trim(); if (!s) return;
+    if (!/^\d{1,7}(\.\d{0,2})?$/.test(s)) { bad = true; return; }
+    const c = toCents(s); if (c > 0) lines.push({ pool: i.dataset.p, amount: c });
+  });
+  return { lines, bad };
+}
+function drawIncome() {
+  const { lines, bad } = incLines(), sum = lines.reduce((s, l) => s + l.amount, 0);
+  $('incSum').textContent = bad ? '格式不對' : '¥' + yuan(sum);
+  $('incGo').disabled = bad || !sum || st.busy;
+}
+$('incRows').addEventListener('input', drawIncome);
+$('incRows').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return; e.preventDefault();
+  const ins = [...$('incRows').querySelectorAll('input')], i = ins.indexOf(e.target);
+  (ins[i + 1] || $('incNote')).focus();
+});
+$('incGo').onclick = () => {
+  const { lines } = incLines(), sum = lines.reduce((s, l) => s + l.amount, 0);
+  save(() => db.post('income', lines, $('incNote').value.trim(), '', entryTime()), `已存入 ¥${yuan(sum)}${lines.length > 1 ? `，分到 ${lines.length} 個池` : `　${pname(lines[0].pool)}`}`);
+};
+
+/* ---------- 統計與歷史流水 ---------- */
+const stv = { ym: st.ym, seg: 'sum', pool: null };
+async function monthEntries(ym) {
+  if (ym === st.ym) return st.entries;
+  if (!st.cache.has(ym)) st.cache.set(ym, await db.entries(ym));
+  return st.cache.get(ym);
+}
+function initStats(o) { stv.ym = st.ym; stv.seg = o.seg || 'sum'; stv.pool = null; drawStats(); }
+async function drawStats() {
+  $('mName').textContent = `${stv.ym.slice(0, 4)} 年 ${monthName(stv.ym)}`;
+  $('mNext').disabled = stv.ym >= st.ym;
+  $('seg').classList.toggle('r', stv.seg === 'list');
+  $('seg').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === stv.seg));
+  const body = $('statBody'); const ym = stv.ym;
+  let cur, prev;
+  try { [cur, prev] = await Promise.all([monthEntries(ym), monthEntries(ymShift(ym, -1))]); }
+  catch (e) { body.innerHTML = `<div class="empty">${errText(e)}</div>`; return; }
+  if (ym !== stv.ym) return;
+  if (stv.seg === 'list') {
+    if (!cur.length) { body.innerHTML = '<div class="empty">這個月沒有流水。</div>'; return; }
+    let html = '', day = '';
+    for (const e of cur) { const d = dayLabel(new Date(e.at)); if (d !== day) { html += `${day ? '</div>' : ''}<div class="dayhead">${d}</div><div class="list2">`; day = d; } html += txHTML(e, null, false); }
+    body.innerHTML = html + '</div>'; return;
+  }
+  const spend = list => { const m = Object.fromEntries(st.pools.map(p => [p.id, 0])); for (const e of list) if (e.kind === 'expense') m[e.lines[0].pool_id] -= e.lines[0].amount; return m; };
+  const inc = list => list.filter(e => e.kind === 'income').reduce((s, e) => s + e.lines.reduce((a, l) => a + l.amount, 0), 0);
+  const a = spend(cur), b = spend(prev), ta = Object.values(a).reduce((x, y) => x + y, 0), tb = Object.values(b).reduce((x, y) => x + y, 0);
+  const diff = tb ? Math.round((ta - tb) / tb * 100) : null;
+  const max = Math.max(1, ...Object.values(a), ...Object.values(b));
+  let html = `<div class="sumrow"><div>本月支出<b>${yuan0(ta)}</b><em class="${diff > 0 ? 'up' : 'down'}">${diff == null ? '上月沒有支出' : diff === 0 ? '與上月持平' : `比上月${diff > 0 ? '多' : '少'} ${Math.abs(diff)}%`}</em></div>
+    <div>本月收入<b>${yuan0(inc(cur))}</b><em>上月 ${yuan0(inc(prev))}</em></div></div><div class="bars">`;
+  for (const p of st.pools) {
+    html += `<div class="bar${stv.pool === p.id ? ' on' : ''}" data-pool="${p.id}"><span class="nm">${pnameHTML(p.id)}</span>
+      <span class="tr"><i style="width:${a[p.id] / max * 100}%;background:${GRAD[p.id]}"></i>${b[p.id] ? `<u style="left:calc(${b[p.id] / max * 100}% - 1px)"></u>` : ''}</span>
+      <span class="v">${yuan0(a[p.id])}<small>上月 ${yuan0(b[p.id])}</small></span></div>`;
+    if (stv.pool === p.id) {
+      const by = {}; for (const e of cur) if (e.kind === 'expense' && e.lines[0].pool_id === p.id) { const k = e.tag || '未分類'; by[k] = (by[k] || 0) - e.lines[0].amount; }
+      const rows = Object.entries(by).sort((x, y) => y[1] - x[1]), tm = Math.max(1, ...rows.map(r => r[1]));
+      html += `<div class="tagbars">${rows.length ? rows.map(([k, v]) => `<div>${esc(k)}<span><i style="width:${v / tm * 100}%;background:${SOLID[p.id]}"></i></span><b>${yuan0(v)}</b></div>`).join('') : '<div style="color:var(--muted)">這個月沒有支出</div>'}</div>`;
+    }
+  }
+  body.innerHTML = html + `</div><div class="legend">長條是本月支出，細線是上月位置。點一個池可以看標籤明細。</div>`;
+}
+$('statBody').addEventListener('click', e => { const b = e.target.closest('.bar'); if (!b) return; stv.pool = stv.pool === b.dataset.pool ? null : b.dataset.pool; drawStats(); });
+$('mPrev').onclick = () => { stv.ym = ymShift(stv.ym, -1); stv.pool = null; drawStats(); };
+$('mNext').onclick = () => { if (stv.ym < st.ym) { stv.ym = ymShift(stv.ym, 1); stv.pool = null; drawStats(); } };
+$('seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; stv.seg = b.dataset.v; drawStats(); });
+$('seeAll').onclick = e => openSheet('stats', e.currentTarget, { seg: 'list' });
+
+/* ---------- 設定 ---------- */
+async function initMenu() {
+  const s = await db.session().catch(() => null);
+  $('who').textContent = isCloud ? (s?.user?.email || '') : '本機演示（資料只存在這台裝置）';
+  $('signOut').querySelector('span').textContent = isCloud ? '登出' : '清除演示資料';
+  drawTagMan();
+}
+function drawTagMan() {
+  $('tagMan').innerHTML = st.pools.map(p => {
+    const ts = st.tags.filter(t => t.pool_id === p.id);
+    return `<div class="pl">${pnameHTML(p.id)}</div><div class="row">${ts.length ? ts.map(t => `<span>${esc(t.name)}<button data-del="${t.id}" aria-label="刪除標籤">✕</button></span>`).join('') : '<small style="color:var(--muted);font-size:12px">沒有標籤，記賬時可以新增</small>'}</div>`;
+  }).join('');
+}
+$('tagMan').addEventListener('click', async e => {
+  const b = e.target.closest('[data-del]'); if (!b) return;
+  try { await db.removeTag(Number(b.dataset.del)); st.tags = await db.tags(); drawTagMan(); } catch (err) { toast(errText(err)); }
+});
+$('topBtn').onclick = e => { if (mode === 'detail') { mode = 'stack'; layout(); } else openSheet('menu', e.currentTarget); };
+$('dRecord').onclick = e => openSheet('record', e.currentTarget, { pool: sel.p.id });
+$('dMove').onclick = e => openSheet('transfer', e.currentTarget, { from: sel.p.id });
+$('exportBtn').onclick = async () => {
+  try {
+    const rows = await db.exportAll(), kinds = { income: '收入', expense: '支出', transfer: '劃轉' };
+    const lines = [['日期', '類型', '池', '金額', '標籤', '備註']];
+    for (const e of rows) for (const l of e.lines) lines.push([new Date(e.at).toLocaleString('zh-HK', { hour12: false }), kinds[e.kind], pname(l.pool_id), (Number(l.amount) / 100).toFixed(2), e.tag, e.note]);
+    const csv = '﻿' + lines.map(r => r.map(x => `"${String(x ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    a.download = `額度池-${new Date().toISOString().slice(0, 10)}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('已匯出');
+  } catch (err) { toast(errText(err)); }
+};
+$('signOut').onclick = async () => {
+  if (isCloud) { if (!(await ask('登出', '登出後需要重新輸入電郵和密碼。', '登出'))) return; await db.signOut(); closeSheet(); showLogin(); }
+  else { if (!(await ask('清除演示資料', '本機上的所有流水都會刪除，五個池回到 0。', '清除', true))) return; localStorage.removeItem('pool-ledger-demo-v1'); location.reload(); }
+};
+
+/* ======================= 寫入：統一處理忙碌、錯誤、刷新 ======================= */
+function canWrite() { if (isCloud && !navigator.onLine) { toast('離線中，暫時不能記賬'); return false; } return true; }
+function errText(e) {
+  if (e?.code === 'INSUFFICIENT') return `${pname(e.pool)}只剩 ¥${yuan(st.bal[e.pool] ?? 0)}`;
+  if (e?.code === 'NOT_SIGNED_IN') { showLogin(); return '登入已過期，請重新登入'; }
+  if (e?.code === 'AUTH') return e.detail === 'Invalid login credentials' ? '電郵或密碼不對' : e.detail || '登入失敗';
+  if (e instanceof TypeError) return '連不上伺服器，請檢查網路';
+  return '沒有成功：' + (e?.detail || e?.code || e?.message || '未知錯誤');
+}
+async function save(fn, okText) {
+  if (st.busy || !canWrite()) return; st.busy = true; document.querySelectorAll('.go').forEach(b => b.disabled = true);
+  try {
+    const id = await fn(); st.newId = id; closeSheet(); await refresh(); toast(okText);
+  } catch (e) {
+    toast(errText(e)); if (e?.code === 'INSUFFICIENT') refresh();
+  } finally { st.busy = false; if (page === 'record') drawRecord(); if (page === 'transfer') drawTransfer(); if (page === 'income') drawIncome(); }
+}
+async function entryDialog(id) {
+  const e = st.entries.find(x => x.id === id) || [...st.cache.values()].flat().find(x => x.id === id); if (!e) return;
+  const v = entryView(e), d = new Date(e.at);
+  const detailTxt = e.kind === 'income' && e.lines.length > 1 ? e.lines.map(l => `${pname(l.pool_id)} +${yuan(l.amount)}`).join('、') : v.sub;
+  const msg = `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}<br>${esc(detailTxt)}　<b>${v.amt}</b>${e.tag && e.note ? `<br>標籤：${esc(e.tag)}` : ''}`;
+  if (!(await ask(esc(v.title), msg, '刪除這筆', true, '關閉'))) return;
+  if (!canWrite()) return;
+  try { await db.remove(id); await refresh(); if (page === 'stats' && mp.t === 1) drawStats(); toast('已刪除'); }
+  catch (err) { toast(err?.code === 'INSUFFICIENT' ? `刪除後${pname(err.pool)}會變成負數，先把錢劃轉回來再刪` : errText(err)); }
+}
+
+/* ======================= 對話框、提示 ======================= */
+function ask(title, msg, okText = '確定', danger = false, noText = '取消') {
+  return new Promise(res => {
+    $('dlgT').innerHTML = title; $('dlgM').innerHTML = msg; $('dlgOk').textContent = okText; $('dlgNo').textContent = noText;
+    $('dlgOk').classList.toggle('danger', danger); $('dlgWrap').classList.add('on');
+    const done = v => { $('dlgWrap').classList.remove('on'); $('dlgOk').onclick = $('dlgNo').onclick = $('dlgWrap').onclick = null; res(v); };
+    $('dlgOk').onclick = ev => { ev.stopPropagation(); done(true); }; $('dlgNo').onclick = ev => { ev.stopPropagation(); done(false); };
+    $('dlgWrap').onclick = ev => { if (ev.target === $('dlgWrap')) done(false); };
+  });
+}
+const toastEl = $('toast'), ty = new Spring(-90, SP(.5, .72), .1); let tt;
+function toast(s) { toastEl.textContent = s; ty.to(TOP + 10, SP(.5, .7)); clearTimeout(tt); tt = setTimeout(() => ty.to(-90, SP(.45, 1)), 2200); }
+function renderToast() { toastEl.style.transform = `translate3d(-50%,${ty.v}px,0)`; }
+
+/* ======================= 資料載入 ======================= */
+const CACHE_KEY = 'pool-ledger-snapshot';
+function applyData(d, animate) {
+  const first = !st.pools.length;
+  st.pools = d.pools; st.bal = d.bal; st.tags = d.tags; st.entries = d.entries; st.ym = d.ym;
+  if (first || cards.length !== st.pools.length) buildCards();
+  for (const c of cards) animate ? c.num.to(st.bal[c.p.id] || 0, SP(.9, 1)) : c.num.set(st.bal[c.p.id] || 0);
+  totals(); fillRecent(); fillDetail(); kick();
+}
+async function refresh() {
+  const ym = ymOf(new Date());
+  const [pools, bal, tags, entries] = await Promise.all([db.pools(), db.balances(), db.tags(), db.entries(ym)]);
+  st.cache.clear();
+  const d = { pools, bal, tags, entries, ym };
+  applyData(d, st.ready);
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify(d)); } catch {}
+  st.ready = true;
+  setTimeout(() => { st.newId = null; }, 1500);
+}
+function showLogin() { $('login').classList.add('on'); $('boot').classList.add('gone'); }
+$('login').addEventListener('submit', async e => {
+  e.preventDefault(); $('lgErr').textContent = ''; $('lgGo').disabled = true; $('lgGo').textContent = '登入中…';
+  try { await db.signIn($('lgEmail').value.trim(), $('lgPass').value); await refresh(); $('login').classList.remove('on'); }
+  catch (err) { $('lgErr').textContent = errText(err); }
+  finally { $('lgGo').disabled = false; $('lgGo').textContent = '登入'; }
+});
+function setOffline() { app.classList.toggle('is-offline', isCloud && !navigator.onLine); }
+addEventListener('online', () => { setOffline(); if (st.ready) refresh().catch(() => {}); });
+addEventListener('offline', setOffline);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && st.ready && mp.t === 0) refresh().catch(() => {}); });
+
+async function boot() {
+  $('modeTag').hidden = isCloud; setOffline();
+  try {
+    if (isCloud && !(await db.session())) { showLogin(); return; }
+    await refresh();
+  } catch (e) {
+    const snap = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+    if (snap) { applyData(snap, false); st.ready = true; toast('連不上伺服器，顯示的是上次的資料'); }
+    else if (e?.code === 'NOT_SIGNED_IN' || e?.code === 'AUTH') showLogin();
+    else toast(errText(e));
+  }
+  $('boot').classList.add('gone');
+  (window.requestIdleCallback || setTimeout)(prewarm, { timeout: 800 });
+}
+/* 預熱詳情頁，第一次點開不頓 */
+function prewarm() { if (!cards.length || mode !== 'stack') return; sel = cards[0]; fillDetail(); detail.style.opacity = '.002';
+  requestAnimationFrame(() => requestAnimationFrame(() => { if (mode === 'stack') { detail.style.opacity = '0'; sel = null; } })); }
+
+/* ======================= 玻璃細節 ======================= */
+const glassEls = [...document.querySelectorAll('.glass')];
+app.addEventListener('pointermove', e => {
+  if (g || scrolling || e.pointerType === 'touch') return;
+  for (const el of glassEls) { const r = el.getBoundingClientRect(); if (!r.width) continue;
+    el.style.setProperty('--lx', ((e.clientX - r.left) / r.width * 100).toFixed(1) + '%');
+    el.style.setProperty('--ly', clamp((e.clientY - r.top) / r.height, -.4, 1.4) * 100 + '%'); }
+}, { passive: true });
+/* Chrome / Edge：SVG 位移貼圖做邊緣折射（Safari 不支援，自動略過） */
+function lens(id, w, h, r, bezel, scale) {
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const cx = cv.getContext('2d'), img = cx.createImageData(w, h), d = img.data;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const px = x + .5 - w / 2, py = y + .5 - h / 2, qx = Math.abs(px) - (w / 2 - r), qy = Math.abs(py) - (h / 2 - r);
+    const sdist = Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r, depth = -sdist;
+    let nx = 0, ny = 0, m = 0;
+    if (depth > 0 && depth < bezel) {
+      const t = 1 - depth / bezel; m = t * t * (3 - 2 * t);
+      if (qx > 0 && qy > 0) { const L = Math.hypot(qx, qy) || 1; nx = qx / L * Math.sign(px); ny = qy / L * Math.sign(py); }
+      else if (qx > qy) nx = Math.sign(px); else ny = Math.sign(py);
+    }
+    const o = (y * w + x) * 4; d[o] = 128 - nx * m * 127; d[o + 1] = 128 - ny * m * 127; d[o + 2] = 128; d[o + 3] = 255;
+  }
+  cx.putImageData(img, 0, 0);
+  $('defs').insertAdjacentHTML('beforeend', `<filter id="${id}" x="0" y="0" width="${w}" height="${h}" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+    <feImage href="${cv.toDataURL()}" x="0" y="0" width="${w}" height="${h}" result="map" preserveAspectRatio="none"/>
+    <feGaussianBlur in="SourceGraphic" stdDeviation="2.5" result="b"/><feDisplacementMap in="b" in2="map" scale="${scale}" xChannelSelector="R" yChannelSelector="G"/></filter>`);
+}
+function applyLens() {
+  if (!navigator.userAgentData) return;
+  const w = Math.round(capsule.offsetWidth), h = Math.round(capsule.offsetHeight); if (!w) return;
+  $('defs').innerHTML = ''; lens('lens-cap', w, h, h / 2, 18, 36);
+  const f = 'url(#lens-cap) saturate(1.9) brightness(1.05)'; capsule.style.backdropFilter = f; capsule.style.webkitBackdropFilter = f;
+}
+
+/* ======================= 啟動 ======================= */
+let rT; addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(() => { metrics(); applyLens(); if (mode === 'detail') layout(); else cards.forEach((c, i) => c.y.set(CARD_TOP + i * STEP)); if (mp.t === 1) measure(); kick(); }, 80); });
+applyLens(); boot();
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});

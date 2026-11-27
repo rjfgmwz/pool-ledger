@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="額度池">
+<meta name="theme-color" content="#F3F2EF">
+<title>額度池</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="preload" href="fonts/ChironSungHK-SB.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app" id="app">
+  <i id="safeProbe"></i>
+  <div class="scroller" id="scroller"><div class="content" id="content">
+    <header class="head" id="head"><h1>額度池<span class="mode" id="modeTag" hidden>本機演示</span></h1><p><span id="monthName"></span>　五池共 <b id="total">¥0.00</b>　本月支出 <b id="spent">0.00</b></p></header>
+    <div id="cards"></div>
+    <section class="recent panel" id="recent"><h3><span>本月流水</span><button id="seeAll">全部</button></h3><div id="recentList"></div></section>
+  </div></div>
+  <div class="detail" id="detail">
+    <div class="stats3"><div>本月流入<b id="dIn"></b></div><div>本月支出<b id="dOut"></b></div><div>餘額<b id="dBal"></b></div></div>
+    <div class="acts"><button class="primary" id="dRecord">從此池記一筆</button><button id="dMove">劃轉</button></div>
+    <div class="panel" id="dList"></div>
+  </div>
+  <div class="edge"></div>
+  <div class="glass offline" id="offline">離線中，暫時不能記賬</div>
+  <button class="glass topbtn" id="topBtn" aria-label="選單"><span class="dots">···</span><span class="done">完成</span></button>
+  <nav class="dock">
+    <div class="glass capsule" id="capsule">
+      <i class="blob" id="blob"></i>
+      <button data-page="income"><svg class="ico" viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19.5h14"/></svg>收入</button>
+      <button data-page="transfer"><svg class="ico" viewBox="0 0 24 24"><path d="M5 8h13l-3.5-3.5M19 16H6l3.5 3.5"/></svg>劃轉</button>
+      <button data-page="stats"><svg class="ico" viewBox="0 0 24 24"><path d="M6 19v-7M12 19V5M18 19v-4"/></svg>統計</button>
+    </div>
+    <button class="glass dark plus" id="plus" aria-label="記一筆"><svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+  </nav>
+
+  <div class="scrim" id="scrim"></div>
+  <div class="glass morph" id="morph">
+    <i class="tint" id="tint"></i>
+    <span class="mplus" id="mplus"><svg class="ico" viewBox="0 0 24 24" style="width:26px;height:26px;stroke-width:2.2"><path d="M12 5v14M5 12h14"/></svg></span>
+    <div class="sheet-in" id="sheetIn">
+      <div class="grabzone" id="grabzone"><div class="grab"><i></i></div>
+        <div class="sh"><button data-close>取消</button><b id="sheetTitle">記一筆</b><label class="date" id="dateWrap"><span id="dateText">今天</span><input type="date" id="dateInput"></label></div></div>
+
+      <section class="page" data-page="record">
+        <div class="chips" id="recChips"></div>
+        <div class="amt" id="recAmt"><b id="recV"></b><span id="recHint"></span></div>
+        <div class="tags" id="recTags"></div>
+        <input class="note" id="recNote" placeholder="備註（可不填）" maxlength="40" enterkeyhint="done">
+        <div class="keys" data-keys="rec"></div>
+        <button class="go" id="recGo" disabled>記下</button>
+      </section>
+
+      <section class="page" data-page="transfer">
+        <div class="lbl">從</div><div class="chips" id="trFrom"></div>
+        <div class="lbl">到</div><div class="chips" id="trTo"></div>
+        <div class="amt" id="trAmt"><b id="trV"></b><span id="trHint"></span></div>
+        <input class="note" id="trNote" placeholder="備註（可不填）" maxlength="40" enterkeyhint="done">
+        <div class="keys" data-keys="tr"></div>
+        <button class="go" id="trGo" disabled>劃轉</button>
+      </section>
+
+      <section class="page" data-page="income">
+        <div class="inc-rows" id="incRows"></div>
+        <div class="inc-sum"><span>合計存入</span><b id="incSum">¥0.00</b></div>
+        <input class="note" id="incNote" placeholder="備註，例如：十二月生活費" maxlength="40" enterkeyhint="done">
+        <div style="height:10px"></div>
+        <button class="go" id="incGo" disabled>存入</button>
+      </section>
+
+      <section class="page" data-page="stats">
+        <div class="monthbar"><button id="mPrev" aria-label="上個月">‹</button><span id="mName"></span><button id="mNext" aria-label="下個月">›</button></div>
+        <div class="seg" id="seg"><i></i><button data-v="sum" class="on">統計</button><button data-v="list">流水</button></div>
+        <div class="statscroll" id="statBody"></div>
+      </section>
+
+      <section class="page" data-page="menu">
+        <div class="menu">
+          <div class="it"><span>帳號</span><small id="who"></small></div>
+          <button id="exportBtn"><span>匯出全部流水（CSV）</span><small>備份用</small></button>
+          <button id="signOut" class="danger"><span>登出</span></button>
+        </div>
+        <div class="lbl">標籤</div>
+        <div class="menu"><div class="tagman" id="tagMan"></div></div>
+        <div style="height:6px"></div>
+      </section>
+    </div>
+  </div>
+
+  <div class="dlg-wrap" id="dlgWrap"><div class="glass dlg"><h4 id="dlgT"></h4><p id="dlgM"></p><div class="btns"><button id="dlgNo">取消</button><button class="ok" id="dlgOk">確定</button></div></div></div>
+  <div class="glass toast" id="toast"></div>
+
+  <form class="login" id="login">
+    <h1>額度池</h1>
+    <p>登入後，手機和電腦看到的是同一本賬。</p>
+    <input type="email" id="lgEmail" placeholder="電郵" autocomplete="username" required>
+    <input type="password" id="lgPass" placeholder="密碼" autocomplete="current-password" required>
+    <div class="err" id="lgErr"></div>
+    <button class="go" id="lgGo" type="submit">登入</button>
+  </form>
+  <div class="boot" id="boot">額度池</div>
+</div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs id="defs"></defs></svg>
+<script src="config.js"></script>
+<script src="db.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
