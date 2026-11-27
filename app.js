@@ -53,8 +53,10 @@ const GRAD = { food: 'linear-gradient(155deg,#2A6B56,#123E32)', ai: 'linear-grad
   misc: 'linear-gradient(155deg,#5D6167,#34373C)', save: 'linear-gradient(155deg,#E6D4AC,#B4975F)' };
 const SOLID = { food: '#2A6B56', ai: '#3A4689', team: '#923241', misc: '#5D6167', save: '#B4975F' };
 const st = { pools: [], bal: {}, tags: [], ym: ymOf(new Date()), entries: [], cache: new Map(), ready: false, busy: false, newId: null };
-const P = id => st.pools.find(p => p.id === id) || { id, name: id };
-const pname = id => P(id).name;
+const NAMES = { food: '吃飯池', ai: 'ai池', team: '團建池', misc: '雜項池', save: '存款池' };   // 池名固定，不依賴資料庫裡存的文字
+const P = id => st.pools.find(p => p.id === id) || { id, name: NAMES[id] || id };
+const pname = id => NAMES[id] || P(id).name;
+const cleanTags = ts => ts.filter(t => !/^[?？\uFFFD]+$/.test(t.name));   // 被編碼弄壞、只剩問號的標籤不顯示
 const pnameHTML = id => esc(pname(id)).replace(/^ai/, '<span class="lt">ai</span>');
 const isCloud = db.mode === 'cloud';
 
@@ -384,7 +386,7 @@ $('recTags').addEventListener('click', e => {
   add.replaceWith(inp); inp.focus();
   const done = async () => {
     const name = inp.value.trim(); inp.onblur = null;
-    if (name) { try { await db.addTag(rec.pool, name); st.tags = await db.tags(); rec.tag = name; } catch (err) { toast(errText(err)); } }
+    if (name) { try { await db.addTag(rec.pool, name); st.tags = cleanTags(await db.tags()); rec.tag = name; } catch (err) { toast(errText(err)); } }
     drawRecord();
   };
   inp.onblur = done; inp.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); inp.blur(); } };
@@ -513,7 +515,7 @@ function drawTagMan() {
 }
 $('tagMan').addEventListener('click', async e => {
   const b = e.target.closest('[data-del]'); if (!b) return;
-  try { await db.removeTag(Number(b.dataset.del)); st.tags = await db.tags(); drawTagMan(); } catch (err) { toast(errText(err)); }
+  try { await db.removeTag(Number(b.dataset.del)); st.tags = cleanTags(await db.tags()); drawTagMan(); } catch (err) { toast(errText(err)); }
 });
 $('topBtn').onclick = e => { if (mode === 'detail') { mode = 'stack'; layout(); } else openSheet('menu', e.currentTarget); };
 $('dRecord').onclick = e => openSheet('record', e.currentTarget, { pool: sel.p.id });
@@ -580,7 +582,7 @@ function renderToast() { toastEl.style.transform = `translate3d(-50%,${ty.v}px,0
 const CACHE_KEY = 'pool-ledger-snapshot';
 function applyData(d, animate) {
   const first = !st.pools.length;
-  st.pools = d.pools; st.bal = d.bal; st.tags = d.tags; st.entries = d.entries; st.ym = d.ym;
+  st.pools = d.pools; st.bal = d.bal; st.tags = cleanTags(d.tags); st.entries = d.entries; st.ym = d.ym;
   if (first || cards.length !== st.pools.length) buildCards();
   for (const c of cards) animate ? c.num.to(st.bal[c.p.id] || 0, SP(.9, 1)) : c.num.set(st.bal[c.p.id] || 0);
   totals(); fillRecent(); fillDetail(); kick();
