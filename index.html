@@ -19,7 +19,7 @@
 <div class="app" id="app">
   <i id="safeProbe"></i>
   <div class="scroller" id="scroller"><div class="content" id="content">
-    <header class="head" id="head"><h1>額度池<span class="mode" id="modeTag" hidden>本機演示</span></h1><p><span id="monthName"></span>　<span id="poolCount">五</span>池共 <b id="total">¥0.00</b>　本月支出 <b id="spent">0.00</b></p></header>
+    <header class="head" id="head"><h1>額度池<span class="mode" id="modeTag" hidden></span></h1><p><span id="monthName"></span>　<span id="poolCount">五</span>池共 <b id="total">¥0.00</b>　本月支出 <b id="spent">0.00</b></p></header>
     <div id="cards"></div>
     <section class="recent panel" id="recent"><h3><span>本月流水</span><button id="seeAll">全部</button></h3><div id="recentList"></div></section>
   </div></div>
@@ -122,10 +122,14 @@
 
       <section class="page" data-page="menu">
         <div class="menu">
-          <div class="it"><span>帳號</span><small id="who"></small></div>
-          <button id="exportBtn"><span>匯出全部流水（CSV）</span><small>備份用</small></button>
+          <div class="it"><span id="whoL">資料</span><small id="who"></small></div>
+          <button id="backupBtn" data-local><span>備份到檔案</span><small id="backupAge"></small></button>
+          <button id="restoreBtn" data-local><span>從備份檔恢復</span><small>換手機時用</small></button>
+          <button id="exportBtn"><span>匯出流水表（CSV）</span><small>給試算表用</small></button>
+          <button id="legacyBtn" hidden><span>從雲端帳號搬資料</span><small>只需一次</small></button>
           <button id="signOut" class="danger"><span>登出</span></button>
         </div>
+        <input type="file" id="restoreFile" accept="application/json,.json" hidden>
         <div class="lbl">標籤</div>
         <div class="menu"><div class="tagman" id="tagMan"></div></div>
         <div style="height:6px"></div>
@@ -140,11 +144,12 @@
 
   <form class="login" id="login">
     <h1>額度池</h1>
-    <p>登入後，手機和電腦看到的是同一本賬。</p>
+    <p id="lgNote">登入後，手機和電腦看到的是同一本賬。</p>
     <input type="email" id="lgEmail" placeholder="電郵" autocomplete="username" required>
     <input type="password" id="lgPass" placeholder="密碼" autocomplete="current-password" required>
     <div class="err" id="lgErr"></div>
     <button class="go" id="lgGo" type="submit">登入</button>
+    <button class="lg-cancel" id="lgCancel" type="button" hidden>取消</button>
   </form>
   <div class="boot" id="boot">額度池</div>
 </div>

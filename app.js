@@ -501,7 +501,7 @@ addBtn.addEventListener('click', () => openSheet('card', addBtn));
 /* ---------- 所有按鈕：按住就變大，放開彈回 ----------
    底欄、記賬圓鈕、數字鍵各有自己的彈簧；其餘按鈕統一走這裡：彈簧寫 CSS 的 scale 屬性（和各自的 transform 互不干擾）。
    放大的幅度大約是四周各長 4～5px：小按鈕比例大、長按鈕比例小；data-grow 可以指定。 */
-const PRESS_SEL = '.addbtn,.donebtn,.toolpill button,.go,.chip,.tags span,.swatches button,.dlg .btns button,.card-act button,.monthbar button,.dk-month button,.dk-btn,.dk-back,.dk-edit,.empty button,.cp-del,.sh [data-close],.sh .date,#seeAll,.tagman span button';
+const PRESS_SEL = '.addbtn,.donebtn,.toolpill button,.go,.chip,.tags span,.swatches button,.dlg .btns button,.card-act button,.monthbar button,.dk-month button,.dk-btn,.dk-back,.dk-edit,.empty button,.cp-del,.lg-cancel,.sh [data-close],.sh .date,#seeAll,.tagman span button';
 const presses = new Map(); let pressed = [];
 function pressOn(el) {
   let s = presses.get(el);
@@ -951,8 +951,10 @@ document.addEventListener('keydown', e => {
 /* ---------- 設定 ---------- */
 async function initMenu() {
   const s = await db.session().catch(() => null);
-  $('who').textContent = isCloud ? (s?.user?.email || '') : '本機演示（資料只存在這台裝置）';
-  $('signOut').querySelector('span').textContent = isCloud ? '登出' : '清除演示資料';
+  $('whoL').textContent = isCloud ? '帳號' : '資料'; $('who').textContent = isCloud ? (s?.user?.email || '') : '只存在這台裝置，不會上傳';
+  $('signOut').querySelector('span').textContent = isCloud ? '登出' : '清除全部資料';
+  for (const el of document.querySelectorAll('[data-local]')) el.hidden = isCloud;
+  $('legacyBtn').hidden = !canMigrate(); drawBackupAge();
   drawTagMan();
 }
 function drawTagMan() {
@@ -980,7 +982,79 @@ $('exportBtn').onclick = async () => {
 };
 $('signOut').onclick = async () => {
   if (isCloud) { if (!(await ask('登出', '登出後需要重新輸入電郵和密碼。', '登出'))) return; await db.signOut(); clearUndo(); closeSheet(); showLogin(); }
-  else { if (!(await ask('清除演示資料', '本機上的所有流水都會刪除，卡片恢復成預設的五張。', '清除', true))) return; localStorage.removeItem('pool-ledger-demo-v1'); clearUndo(); location.reload(); }
+  else {
+    if (!(await ask('清除全部資料', '這台裝置上的所有卡片和流水都會刪除，回到剛安裝的樣子。<br>沒有備份的話找不回來。', '清除', true))) return;
+    if (st.all.some(p => (st.bal[p.id] || 0) !== 0) && !(await ask('真的要清除？', '賬上還有餘額。清除之後無法復原。', '全部清除', true))) return;
+    localStorage.removeItem(db.key); localStorage.removeItem(BACKUP_KEY); clearUndo(); location.reload();
+  }
+};
+
+/* ---------- 備份與恢復（本機模式）：一個 JSON 檔，包含卡片、標籤、流水 ---------- */
+const BACKUP_KEY = 'pool-ledger-last-backup';
+function drawBackupAge() {
+  const t = Number(localStorage.getItem(BACKUP_KEY)), d = t ? Math.floor((Date.now() - t) / 864e5) : -1;
+  $('backupAge').textContent = d < 0 ? '還沒備份過' : d === 0 ? '今天備份過' : `${d} 天前備份過`;
+  $('backupAge').classList.toggle('stale', d < 0 ? st.entries.length > 0 : d >= 30);
+}
+async function backupText() { return JSON.stringify(await db.backup()); }
+$('backupBtn').onclick = async () => {
+  try {
+    const name = `額度池備份-${new Date().toLocaleDateString('sv')}.json`, text = await backupText();
+    const file = new File([text], name, { type: 'application/json' });
+    if (matchMedia('(pointer:coarse)').matches && navigator.canShare?.({ files: [file] })) {      // 手機：叫出分享面板，選「儲存到檔案」
+      try { await navigator.share({ files: [file] }); } catch (e) { if (e?.name === 'AbortError') return; throw e; }
+    } else {
+      const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    }
+    localStorage.setItem(BACKUP_KEY, Date.now()); drawBackupAge(); toast('已備份');
+  } catch (err) { toast(errText(err)); }
+};
+/* 換一整份資料之後：撤銷紀錄作廢、畫面全部重畫 */
+async function afterReplace() { clearUndo(); st.cache.clear(); st.ym = ymOf(new Date()); if (mode === 'detail') { mode = 'stack'; sel = null; layout(); } await refresh(); }
+async function restoreBackup(text) {
+  let data; try { data = JSON.parse(text); } catch { throw new LedgerError('BAD_BACKUP', { detail: '不是備份檔' }); }
+  if (data?.app !== 'pool-ledger') throw new LedgerError('BAD_BACKUP', { detail: '不是額度池的備份檔' });
+  const n = data.entries?.length || 0, when = data.exportedAt ? new Date(data.exportedAt).toLocaleDateString('sv') : '';
+  if (!(await ask('用備份取代現有資料？', `備份檔${when ? `（${when}）` : ''}裡有 ${n} 筆流水。<br>這台裝置上現有的卡片和流水會被取代。`, '恢復', true))) return false;
+  await db.restore(data); await afterReplace(); return true;
+}
+$('restoreBtn').onclick = () => { $('restoreFile').value = ''; $('restoreFile').click(); };
+$('restoreFile').onchange = async e => {
+  const f = e.target.files?.[0]; if (!f) return;
+  try { if (await restoreBackup(await f.text())) { closeSheet(); toast('已恢復'); } } catch (err) { toast(errText(err)); }
+};
+
+/* ---------- 過渡：以前用雲端版的裝置，把賬一次搬到本機（只讀雲端，不改不刪） ---------- */
+const WAS_CLOUD = 'pool-ledger-was-cloud', MIGRATED = 'pool-ledger-migrated';
+const legacyDB = () => window.LedgerLegacyCloud;
+const canMigrate = () => !isCloud && !!legacyDB() && !!localStorage.getItem(WAS_CLOUD);
+async function migrateFromCloud() {
+  const src = legacyDB(), before = await db.backup();
+  try { if (!(await src.session())) return legacyLogin(); } catch (e) { if (e?.code === 'AUTH') return legacyLogin(); throw e; }
+  toast('正在從雲端讀取…');
+  const [pools, tags, entries, bal] = await Promise.all([src.pools(), src.tags(), src.exportAll(), src.balances()]);
+  await db.restore({ pools, tags, entries });
+  const mine = await db.balances(), diff = pools.find(p => (mine[p.id] || 0) !== (bal[p.id] || 0));
+  if (diff) { await db.restore(before); await afterReplace(); throw new LedgerError('BAD_BACKUP', { detail: `「${diff.name}」的餘額和雲端對不上，沒有搬` }); }
+  localStorage.setItem(MIGRATED, new Date().toISOString());
+  await afterReplace(); closeSheet(); toast(`已搬到這台裝置：${entries.length} 筆流水`);
+}
+let legacyLoginOn = false;
+function legacyLogin() {
+  legacyLoginOn = true; $('lgNote').textContent = '登入原來的雲端帳號，把賬搬到這台裝置。只需要這一次。'; $('lgCancel').hidden = false; $('lgErr').textContent = ''; closeSheet(); $('login').classList.add('on');
+}
+$('lgCancel').onclick = () => { legacyLoginOn = false; $('login').classList.remove('on'); };
+async function offerMigration() {
+  if (legacyDB()?.sess) localStorage.setItem(WAS_CLOUD, '1');
+  if (!canMigrate() || localStorage.getItem(MIGRATED)) return;
+  const n = (await db.exportAll()).length;
+  if (!(await ask('把雲端的賬搬到這台裝置？', `額度池現在不用登入，賬目只存在自己的裝置裡。<br>雲端的資料不會被刪除。${n ? `<br>這台裝置上現有的 ${n} 筆流水會被取代。` : ''}`, '搬過來', false, '以後再說'))) return toast('之後可以在設定裡搬');
+  try { await migrateFromCloud(); } catch (err) { toast(errText(err)); }
+}
+$('legacyBtn').onclick = async () => {
+  const n = (await db.exportAll()).length;
+  if (n && !(await ask('從雲端再搬一次？', `這台裝置上現有的 ${n} 筆流水會被雲端的資料取代。`, '搬過來', true))) return;
+  try { await migrateFromCloud(); } catch (err) { toast(errText(err)); }
 };
 
 /* ======================= 寫入：統一處理忙碌、錯誤、刷新 ======================= */
@@ -994,6 +1068,8 @@ function errText(e) {
   if (e?.code === 'BAD_NAME') return '卡片名稱要 1 到 8 個字';
   if (e?.code === 'TOO_MANY') return '最多 12 張卡片';
   if (e?.code === 'BAD_POOL') return '這張卡片已經不在了';
+  if (e?.code === 'BAD_BACKUP') return '沒有成功：' + (e.detail || '備份檔不對');
+  if (e?.code === 'STORAGE') return '這台裝置的儲存空間滿了，剛才那筆沒有存進去';
   if (e?.code === 'AUTH') return e.detail === 'Invalid login credentials' ? '電郵或密碼不對' : e.detail || '登入失敗';
   if (e instanceof TypeError) return '連不上伺服器，請檢查網路';
   return '沒有成功：' + (e?.detail || e?.code || e?.message || '未知錯誤');
@@ -1093,8 +1169,10 @@ async function refresh() {
 function showLogin() { $('login').classList.add('on'); $('boot').classList.add('gone'); }
 $('login').addEventListener('submit', async e => {
   e.preventDefault(); $('lgErr').textContent = ''; $('lgGo').disabled = true; $('lgGo').textContent = '登入中…';
-  try { await db.signIn($('lgEmail').value.trim(), $('lgPass').value); await refresh(); $('login').classList.remove('on'); }
-  catch (err) { $('lgErr').textContent = errText(err); }
+  try {
+    if (legacyLoginOn) { await legacyDB().signIn($('lgEmail').value.trim(), $('lgPass').value); legacyLoginOn = false; $('login').classList.remove('on'); $('lgPass').value = ''; await migrateFromCloud(); }
+    else { await db.signIn($('lgEmail').value.trim(), $('lgPass').value); await refresh(); $('login').classList.remove('on'); }
+  } catch (err) { $('lgErr').textContent = errText(err); }
   finally { $('lgGo').disabled = false; $('lgGo').textContent = '登入'; }
 });
 function setOffline() { app.classList.toggle('is-offline', isCloud && !navigator.onLine); }
@@ -1103,7 +1181,8 @@ addEventListener('offline', setOffline);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && st.ready && mp.t === 0) refresh().catch(() => {}); });
 
 async function boot() {
-  $('modeTag').hidden = isCloud; setOffline();
+  $('modeTag').hidden = true; setOffline();
+  if (!isCloud) navigator.storage?.persist?.().catch(() => {});      // 請瀏覽器別自動清掉這份資料（裝到主畫面後本來就不會清）
   try {
     if (isCloud && !(await db.session())) { showLogin(); return; }
     await refresh();
@@ -1115,6 +1194,7 @@ async function boot() {
   }
   $('boot').classList.add('gone');
   (window.requestIdleCallback || setTimeout)(prewarm, { timeout: 800 });
+  if (st.ready) offerMigration().catch(() => {});
 }
 /* 預熱詳情頁，第一次點開不頓 */
 function prewarm() { if (!cards.length || mode !== 'stack' || isDesk) return; sel = cards[0]; fillDetail(); detail.style.opacity = '.002';

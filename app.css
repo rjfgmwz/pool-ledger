@@ -291,6 +291,10 @@ input{font:inherit;color:inherit;-webkit-user-select:text;user-select:text}
 .menu > * + *{border-top:1px solid rgba(0,0,0,.06)}
 .menu small{color:var(--muted);font-size:13px}
 .menu .danger{color:var(--warn)}
+.menu [hidden]{display:none}
+.menu small.stale{color:var(--warn)}
+.lg-cancel{display:block;margin:14px auto 0;padding:8px 20px;color:var(--muted);font-size:15px}
+.lg-cancel[hidden]{display:none}
 .tagman{padding:4px 16px 12px}
 .tagman .pl{font-family:var(--sung);font-weight:600;font-size:13px;margin:10px 0 6px}
 .tagman .row{display:flex;gap:6px;flex-wrap:wrap}
