@@ -283,6 +283,7 @@ input{font:inherit;color:inherit;-webkit-user-select:text;user-select:text}
 /* 選單 */
 .page[data-page=menu]{overflow-y:auto;scrollbar-width:none;touch-action:pan-y}
 .page[data-page=menu]::-webkit-scrollbar{display:none}
+.page[data-page=menu] > *{flex:none}   /* 內容比面板高時整頁捲動，不要把卡片壓扁（壓扁會切掉最後一欄） */
 .menu{background:rgba(255,255,255,.66);border-radius:16px;margin-top:12px;overflow:hidden}
 .menu button:active{background:rgba(255,255,255,.55)}
 .menu button,.menu .it{display:flex;justify-content:space-between;align-items:center;width:100%;min-height:50px;padding:0 16px;font-size:15px;text-align:left}
@@ -294,8 +295,8 @@ input{font:inherit;color:inherit;-webkit-user-select:text;user-select:text}
 .tagman{padding:4px 16px 12px}
 .tagman .pl{font-family:var(--sung);font-weight:600;font-size:13px;margin:10px 0 6px}
 .tagman .row{display:flex;gap:6px;flex-wrap:wrap}
-.tagman span{font-size:13px;padding:5px 6px 5px 12px;border-radius:10px;background:#fff;display:inline-flex;align-items:center;gap:4px}
-.tagman span button{width:20px;height:20px;border-radius:10px;font-size:13px;color:var(--muted)}
+.tagman .row span{font-size:13px;padding:5px 6px 5px 12px;border-radius:10px;background:#fff;display:inline-flex;align-items:center;gap:4px}
+.tagman .row span button{width:20px;height:20px;border-radius:10px;font-size:13px;color:var(--muted)}
 
 /* 對話框、提示、登入 */
 .dlg-wrap{position:absolute;inset:0;z-index:60;display:grid;place-items:center;background:rgba(18,18,20,.28);opacity:0;pointer-events:none;transition:opacity .25s}

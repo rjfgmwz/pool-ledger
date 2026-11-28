@@ -946,7 +946,7 @@ document.addEventListener('keydown', e => {
 
 /* ---------- 設定 ---------- */
 async function initMenu() {
-  drawBackupAge(); drawTagMan();
+  drawBackupAge(); drawTagMan(); document.querySelector('.page[data-page=menu]').scrollTop = 0;
 }
 function drawTagMan() {
   $('tagMan').innerHTML = st.pools.map(p => {
