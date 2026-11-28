@@ -167,7 +167,7 @@ function render() {
   }
   const mv = !!(g && g.moved) || scrolling || cards.some(c => springs.has(c.y));
   if (mv !== movingNow) { movingNow = mv; clearTimeout(mvT); if (mv) capsule.classList.add('moving'); else mvT = setTimeout(() => capsule.classList.remove('moving'), 160); }
-  renderDock(); renderMorph(); renderToast(); renderRows();
+  renderDock(); renderMorph(); renderToast(); renderRows(); renderKeys();
 }
 
 /* ======================= 滾動（原生）與卡片手勢 ======================= */
@@ -330,38 +330,93 @@ async function swipeDelete(el) {
   }
 }
 
-/* ======================= 底欄：液態水滴 ======================= */
-const capsule = $('capsule'), blob = $('blob'), plusBtn = $('plus');
-const bx = new Spring(0, SP(.3, .78), .1), bo = new Spring(0, SP(.3, 1), .002), capS = new Spring(1, SP(.32, .6), .0003), plusS = new Spring(1, SP(.32, .55), .0003);
-const capBtns = [...capsule.querySelectorAll('button')];
-let capG = null;
-const capLocal = e => { const r = capsule.getBoundingClientRect(); return clamp(e.clientX - r.left, 4, r.width - 4); };
-const btnAt = x => { const r = capsule.getBoundingClientRect(); return capBtns.find(b => { const q = b.getBoundingClientRect(); return x + r.left >= q.left && x + r.left <= q.right; }); };
-const btnCenter = b => { const q = b.getBoundingClientRect(), r = capsule.getBoundingClientRect(); return q.left - r.left + q.width / 2; };
+/* ======================= 底欄：液態玻璃透鏡 =======================
+   按住底欄時浮起一塊比底欄大一圈的透鏡，跟著手指走。透鏡裡是底欄內容的一張圖（drawLensImage 用 canvas 照著真實位置畫的）：
+   以透鏡中心放大，再過一道位移濾鏡（邊緣折射＋色散，見 buildLens）。真實內容在透鏡底下挖洞，不會疊影。 */
+const capsule = $('capsule'), capItems = $('capItems'), blob = $('blob'), lensIn = $('lensIn'), plusBtn = $('plus'), topBtn = $('topBtn');
+const bx = new Spring(0, SP(.3, .78), .1), bo = new Spring(0, SP(.16, 1), .002), ls = new Spring(.62, SP(.36, .58), .0005),
+  capS = new Spring(1, SP(.32, .6), .0003), plusS = new Spring(1, SP(.32, .55), .0003), topS = new Spring(1, SP(.32, .55), .0003);
+const capBtns = [...capItems.querySelectorAll('button')];
+const LENS = { w: 110, h: 82, e: 40, pad: 4, mag: 1.14, capW: 0, capH: 64 };   // e：濾鏡左右多取的寬度
+function sizeLens() {
+  const w = capsule.clientWidth, h = capsule.clientHeight; if (!w) return false;
+  if (w === LENS.capW && h === LENS.capH) return true;
+  LENS.capW = w; LENS.capH = h; LENS.w = Math.round((w - 2 * LENS.pad) / capBtns.length + 20); LENS.h = h + 18;
+  for (const [k, v] of [['--lw', LENS.w + 'px'], ['--lh', LENS.h + 'px'], ['--le', LENS.e + 'px']]) capsule.style.setProperty(k, v);
+  lensIn.style.backgroundSize = `${w * LENS.mag}px ${h * LENS.mag}px`;
+  drawLensImage(); buildLens(); return true;
+}
+/* 把底欄的輪廓、圖示、文字照真實位置畫成一張圖，當作透鏡內容的背景（為什麼不用 DOM 複製，見 app.css 的 .lens 說明） */
+function drawLensImage() {
+  const W = LENS.capW, H = LENS.capH; if (!W) return;
+  const S = LENS.mag * Math.min(3, Math.max(2, devicePixelRatio || 1)), cv = document.createElement('canvas'); cv.width = Math.ceil(W * S); cv.height = Math.ceil(H * S);
+  const c = cv.getContext('2d'), cr = capsule.getBoundingClientRect(), k = cr.width / capsule.offsetWidth || 1, rel = r => ({ x: (r.left - cr.left) / k, y: (r.top - cr.top) / k, w: r.width / k, h: r.height / k });
+  c.scale(S, S);
+  for (const [lw, col] of [[1.6, 'rgba(40,40,60,.07)'], [1, 'rgba(255,255,255,.8)']]) { c.lineWidth = lw; c.strokeStyle = col; c.beginPath(); c.roundRect(lw / 2, lw / 2, W - lw, H - lw, H / 2); c.stroke(); }   // 底欄的輪廓，透過透鏡看會被擠彎
+  for (const b of capBtns) {
+    const cs = getComputedStyle(b), svg = b.querySelector('svg'), ir = rel(svg.getBoundingClientRect()), vb = svg.viewBox.baseVal, ics = getComputedStyle(svg);
+    c.save(); c.translate(ir.x, ir.y); c.scale(ir.w / vb.width, ir.h / vb.height);
+    c.strokeStyle = cs.color; c.lineWidth = parseFloat(ics.strokeWidth) || 1.8; c.lineCap = c.lineJoin = 'round';
+    for (const p of svg.querySelectorAll('path')) c.stroke(new Path2D(p.getAttribute('d')));
+    c.restore();
+    const tn = [...b.childNodes].find(n => n.nodeType === 3 && n.nodeValue.trim()); if (!tn) continue;
+    const rg = document.createRange(); rg.selectNodeContents(tn); const tr = rel(rg.getBoundingClientRect());
+    c.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`; c.fillStyle = cs.color; c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+    const m = c.measureText(tn.nodeValue), asc = m.fontBoundingBoxAscent ?? m.actualBoundingBoxAscent, desc = m.fontBoundingBoxDescent ?? m.actualBoundingBoxDescent;
+    c.fillText(tn.nodeValue.trim(), tr.x + tr.w / 2, tr.y + (tr.h - asc - desc) / 2 + asc);
+  }
+  lensIn.style.backgroundImage = `url(${cv.toDataURL()})`;
+}
+document.fonts?.ready.then(drawLensImage);          // 字體載入後重畫一次，文字才是昭源黑體
+let capG = null, lensOn = false, lensT;
+/* 底欄按住時自己會放大一點，所以螢幕座標要除以目前的縮放比，才是底欄內部的座標 */
+const capBox = () => { const r = capsule.getBoundingClientRect(); return { r, k: r.width / capsule.offsetWidth || 1 }; };
+const capLocal = e => { const { r, k } = capBox(); return clamp((e.clientX - r.left) / k, 4, capsule.offsetWidth - 4); };
+const btnAt = x => { const { r, k } = capBox(), sx = r.left + x * k; return capBtns.find(b => { const q = b.getBoundingClientRect(); return sx >= q.left && sx <= q.right; }); };
+const btnCenter = b => { const { r, k } = capBox(), q = b.getBoundingClientRect(); return (q.left - r.left + q.width / 2) / k; };
 capsule.addEventListener('pointerdown', e => {
+  if (!sizeLens()) return;
   const b = btnAt(capLocal(e)); if (!b) return;
-  capG = { btn: b }; if (bo.v < .05) bx.set(btnCenter(b)); else bx.to(btnCenter(b));
-  bo.to(1, SP(.28, .7)); capS.to(1.045, SP(.3, .55)); capsule.setPointerCapture(e.pointerId);
+  capG = { btn: b }; clearTimeout(lensT);
+  if (bo.v < .05) { bx.set(btnCenter(b)); ls.set(.62); } else bx.to(btnCenter(b));
+  bo.to(1, SP(.16, 1)); ls.to(1, SP(.36, .58)); capS.to(1.03, SP(.3, .6)); capsule.setPointerCapture(e.pointerId);
 });
 capsule.addEventListener('pointermove', e => { if (!capG) return; const x = capLocal(e); bx.to(x, SP(.22, .8)); capG.btn = btnAt(x) || capG.btn; });
+const lensOff = () => { ls.to(.7, SP(.4, .9)); bo.to(0, SP(.26, 1)); };
 capsule.addEventListener('pointerup', () => {
   if (!capG) return; const b = capG.btn; capG = null;
-  bx.to(btnCenter(b), SP(.3, .75)); capS.to(1, SP(.4, .5)); setTimeout(() => bo.to(0, SP(.45, 1)), 140);
+  bx.to(btnCenter(b), SP(.3, .75)); capS.to(1, SP(.4, .5)); lensT = setTimeout(lensOff, 140);
   openSheet(b.dataset.page, b);
 });
-capsule.addEventListener('pointercancel', () => { capG = null; bo.to(0); capS.to(1); });
-function renderDock() {
-  const bw = (capsule.clientWidth - 8) / capBtns.length; blob.style.width = bw + 'px';
-  const sq = 1 + Math.min(.18, Math.abs(bx.vel) / 4000), sc = .72 + .28 * bo.v;
-  blob.style.transform = `translate3d(${bx.v - bw / 2}px,0,0) scale(${sc * sq},${sc / sq})`; blob.style.opacity = bo.v;
-  capsule.style.transform = `scale(${capS.v})`;
+capsule.addEventListener('pointercancel', () => { capG = null; lensOff(); capS.to(1); });
+function holePath(cx, cy, w, h) {
+  const r = Math.min(w, h) / 2, x0 = cx - w / 2, x1 = cx + w / 2, y0 = cy - h / 2, y1 = cy + h / 2, f = n => n.toFixed(2), a = `A${f(r)} ${f(r)} 0 0 1 `;
+  return `path(evenodd,"M-99 -99H9999V999H-99Z M${f(x0 + r)} ${f(y0)}H${f(x1 - r)}${a}${f(x1)} ${f(y0 + r)}V${f(y1 - r)}${a}${f(x1 - r)} ${f(y1)}H${f(x0 + r)}${a}${f(x0)} ${f(y1 - r)}V${f(y0 + r)}${a}${f(x0 + r)} ${f(y0)}Z")`;
 }
-plusBtn.addEventListener('pointerdown', () => plusS.to(1.12, SP(.28, .55)));
+function renderDock() {
+  const o = clamp(bo.v);
+  if (o < .004 && bo.t === 0) { if (lensOn) { lensOn = false; blob.style.opacity = 0; capItems.style.clipPath = capItems.style.webkitClipPath = ''; } }
+  else {
+    lensOn = true;
+    const { w, h, e, pad, mag, capH } = LENS, sq = 1 + Math.min(.16, Math.abs(bx.vel) / 4500), sx = ls.v * sq, sy = ls.v / sq, left = bx.v - w / 2;
+    blob.style.transform = `translate3d(${left - e}px,0,0) scale(${sx},${sy})`; blob.style.opacity = o;
+    lensIn.style.backgroundPosition = `${(e + w / 2 - mag * bx.v).toFixed(2)}px ${(h / 2 - mag * capH / 2).toFixed(2)}px`;   // 底欄的圖對齊真實位置，再以透鏡中心放大
+    capItems.style.clipPath = capItems.style.webkitClipPath = holePath(bx.v - pad, capH / 2 - pad, w * sx - 1, h * sy - 1);
+  }
+  capsule.style.transform = `scale(${capS.v})`;
+  topBtn.style.transform = topS.v === 1 ? '' : `scale(${topS.v})`;
+}
+/* 玻璃按鈕：按住就變大，放開彈回 */
+plusBtn.addEventListener('pointerdown', () => plusS.to(1.16, SP(.28, .55)));
 plusBtn.addEventListener('pointerleave', () => plusS.to(1));
+plusBtn.addEventListener('pointercancel', () => plusS.to(1));
 plusBtn.addEventListener('click', () => { plusS.to(1, SP(.4, .6)); openSheet('record', plusBtn, { pool: selectedPool() }); });
+topBtn.addEventListener('pointerdown', () => topS.to(1.14, SP(.28, .55)));
+for (const t of ['pointerup', 'pointerleave', 'pointercancel']) topBtn.addEventListener(t, () => topS.to(1, SP(.4, .55)));
 
 /* ======================= 變形面板 ======================= */
-const morph = $('morph'), sheetIn = $('sheetIn'), tint = $('tint'), mplus = $('mplus'), scrim = $('scrim');
+const morph = $('morph'), sheetIn = $('sheetIn'), tint = $('tint'), mplus = $('mplus'), scrim = $('scrim'), mdeco = $('mdeco'), mshadow = $('mshadow');
+let decoKey = '';
 const mp = new Spring(0, SP(.5, .84), .0005), md = new Spring(0, SP(.45, .9), .1);
 let sheetH = 600, fromR = { l: 0, t: 0, w: 64, h: 64, r: 32 }, originEl = null, darkOrigin = true, page = null;
 const TITLES = { record: '記一筆', transfer: '劃轉', income: '收入', stats: '統計', menu: '設定' };
@@ -380,7 +435,7 @@ function renderMorph() {
   morph.style.visibility = vis ? 'visible' : 'hidden';
   plusBtn.style.opacity = vis && darkOrigin ? 0 : 1;
   plusBtn.style.transform = `scale(${plusS.v})`;
-  if (!vis) { scrim.style.opacity = 0; scrim.style.pointerEvents = 'none'; return; }
+  if (!vis) { scrim.style.opacity = 0; scrim.style.pointerEvents = 'none'; mshadow.style.opacity = 0; return; }
   const sw = sheetW(), toR = isDesk ? { l: (W() - sw) / 2, t: (H() - sheetH) / 2, w: sw, h: sheetH } : { l: 8, t: H() - 8 - sheetH, w: sw, h: sheetH }, pw = clamp(p, 0, 1.06);
   const w = lerp(fromR.w, toR.w, clamp(p * 1.15, 0, 1.02)), h = lerp(fromR.h, toR.h, pw);
   const l = lerp(fromR.l + fromR.w / 2, toR.l + toR.w / 2, pw) - w / 2, t = lerp(fromR.t + fromR.h, toR.t + toR.h, pw) - h + md.v;
@@ -391,6 +446,11 @@ function renderMorph() {
   const co = clamp((p - .3) / .5);
   sheetIn.style.opacity = co;
   sheetIn.style.transform = `translate3d(${(w - toR.w) / 2}px,${h - toR.h}px,0) scale(${lerp(.94, 1, co)})`;
+  // 玻璃光澤與投影固定成面板最終大小，只改 transform / opacity，開合過程不重繪
+  const dk = toR.w + 'x' + toR.h; if (dk !== decoKey) { decoKey = dk; for (const el of [mdeco, mshadow]) { el.style.width = toR.w + 'px'; el.style.height = toR.h + 'px'; } }
+  const fin = clamp((p - .55) / .45);
+  mdeco.style.transform = `translate3d(${(w - toR.w) / 2}px,${h - toR.h}px,0)`; mdeco.style.opacity = fin;
+  mshadow.style.transform = `translate3d(${toR.l}px,${toR.t + md.v}px,0)`; mshadow.style.opacity = fin * (1 - clamp(md.v / 400));
   scrim.style.opacity = clamp(p) * .3 * (1 - clamp(md.v / 600));
   scrim.style.pointerEvents = mp.t === 1 ? 'auto' : 'none';
 }
@@ -432,40 +492,65 @@ const entryTime = () => pickedDate || new Date();
 /* ---------- 數字鍵盤 ---------- */
 const BACKSPACE = '<svg class="ico" viewBox="0 0 24 24"><path d="M9 6h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9l-5-6z"/><path d="m12 10 4 4m0-4-4 4"/></svg>';
 const keypads = {};
+function pressKey(name, key) {
+  const kp = keypads[name]; let a = kp.value;
+  if (key === '⌫') a = a.slice(0, -1);
+  else if (key === '.') { if (!a.includes('.')) a = (a || '0') + '.'; }
+  else { if (/\.\d\d$/.test(a) || a.replace('.', '').length >= 7) return shake(kp.amtEl); a = (a === '0' ? '' : a) + key; }
+  kp.value = a; kp.onChange(true);
+}
+/* 按鍵回饋：手指一碰到就記數並開始縮（不等放開後的 click），縮放用彈簧寫 transform */
+const keySprings = new Map(), bumps = new Map();
+function keyDown(b) {
+  let s = keySprings.get(b); if (!s) { s = new Spring(1, SP(.14, .9), .0005); s.n = 0; keySprings.set(b, s); }
+  s.n++; s.t0 = performance.now(); b.classList.add('dn'); s.to(.9, SP(.14, .9));
+}
+function keyUp(b) {
+  const s = keySprings.get(b); if (!s) return; const n = s.n;
+  setTimeout(() => { if (s.n !== n) return; b.classList.remove('dn'); s.to(1, SP(.34, .5)); }, Math.max(0, 70 - (performance.now() - s.t0)));   // 點得再快也看得到一下
+}
+function renderKeys() {
+  for (const [b, s] of keySprings) { b.style.transform = s.v === 1 ? '' : `scale(${s.v})`; if (s.v === 1 && s.t === 1) keySprings.delete(b); }
+  for (const [el, s] of bumps) { el.style.transform = s.v === 1 ? '' : `scale(${s.v})`; if (s.v === 1) bumps.delete(el); }
+}
 document.querySelectorAll('[data-keys]').forEach(k => {
   const name = k.dataset.keys;
   k.innerHTML = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(x => `<button data-k="${x}" aria-label="${x === '⌫' ? '刪除' : x}">${x === '⌫' ? BACKSPACE : x}</button>`).join('');
   keypads[name] = { value: '', onChange: () => {} };
-  k.addEventListener('click', e => {
-    const b = e.target.closest('button'); if (!b) return; const kp = keypads[name]; let a = kp.value; const key = b.dataset.k;
-    if (key === '⌫') a = a.slice(0, -1);
-    else if (key === '.') { if (!a.includes('.')) a = (a || '0') + '.'; }
-    else { if (/\.\d\d$/.test(a) || a.replace('.', '').length >= 7) return shake(kp.amtEl); a = (a === '0' ? '' : a) + key; }
-    kp.value = a; kp.onChange(true);
+  k.addEventListener('pointerdown', e => {
+    const b = e.target.closest('button'); if (!b || e.button > 0) return;
+    e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch {}
+    keyDown(b); pressKey(name, b.dataset.k);
   });
+  const up = e => { const b = e.target.closest('button'); if (b) keyUp(b); };
+  k.addEventListener('pointerup', up); k.addEventListener('pointercancel', up);
+  k.addEventListener('click', e => { if (e.detail) return; const b = e.target.closest('button'); if (b) pressKey(name, b.dataset.k); });   // 只處理程式觸發的點擊（電腦鍵盤、測試）；手指和滑鼠已在 pointerdown 記過
 });
 function shake(el) { el?.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-9px)' }, { transform: 'translateX(7px)' }, { transform: 'translateX(-4px)' }, { transform: 'translateX(2px)' }, { transform: 'translateX(0)' }], { duration: 380, easing: 'ease-out' }); }
-function bump(el) { el.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.045)' }, { transform: 'scale(1)' }], { duration: 220, easing: 'cubic-bezier(.3,1.4,.5,1)' }); }
+function bump(el) { let s = bumps.get(el); if (!s) { s = new Spring(1, SP(.3, .5), .0005); bumps.set(el, s); } s.v = 1.05; s.vel = 0; s.to(1, SP(.3, .5)); }
 const chipHTML = (p, extra = '') => `<button class="chip ${extra}" data-p="${p.id}" style="background:${GRAD[p.id]};${p.id === 'save' ? 'color:#2B2315' : ''}"><span>${pnameHTML(p.id)}</span><small>${yuan(st.bal[p.id] || 0)}</small></button>`;
 
 /* ---------- 記一筆 ---------- */
 const rec = { pool: 'food', tag: '' };
 function initRecord(o) {
   rec.pool = o.pool || rec.pool || 'food'; rec.tag = ''; $('recNote').value = '';
-  keypads.rec.value = ''; keypads.rec.amtEl = $('recAmt'); keypads.rec.onChange = drawRecord;
+  keypads.rec.value = ''; keypads.rec.amtEl = $('recAmt'); keypads.rec.onChange = drawRecAmt;
   drawRecord();
   requestAnimationFrame(() => $('recChips').querySelector('.on')?.scrollIntoView({ inline: 'nearest', block: 'nearest' }));
 }
-function drawRecord(pressed) {
+function drawRecAmt(pressed) {
   const v = toCents(keypads.rec.value || '0'), b = st.bal[rec.pool] || 0, over = v > b;
-  $('recChips').innerHTML = st.pools.map(p => chipHTML(p, p.id === rec.pool ? 'on' : '')).join('');
   $('recV').innerHTML = `<small>¥</small>${keypads.rec.value || '0'}`;
   const was = $('recAmt').classList.contains('over'); $('recAmt').classList.toggle('over', over);
   $('recHint').innerHTML = over ? `${pnameHTML(rec.pool)}只剩 ${yuan(b)}<br>可先從別的池劃轉過來` : v > 0 ? `記下後<br>${pnameHTML(rec.pool)}剩 ${yuan(b - v)}` : `${pnameHTML(rec.pool)}<br>現有 ${yuan(b)}`;
   $('recGo').disabled = !(v > 0) || over || st.busy;
+  if (pressed === true) { if (!was && over) shake($('recAmt')); else bump($('recV')); }
+}
+function drawRecord() {
+  $('recChips').innerHTML = st.pools.map(p => chipHTML(p, p.id === rec.pool ? 'on' : '')).join('');
   const tags = st.tags.filter(t => t.pool_id === rec.pool);
   $('recTags').innerHTML = tags.map(t => `<span class="${t.name === rec.tag ? 'on' : ''}" data-t="${esc(t.name)}">${esc(t.name)}</span>`).join('') + `<span data-add>＋ 標籤</span>`;
-  if (pressed === true) { if (!was && over) shake($('recAmt')); else bump($('recV')); }
+  drawRecAmt();
 }
 $('recChips').addEventListener('click', e => { const c = e.target.closest('.chip'); if (!c) return; rec.pool = c.dataset.p; rec.tag = ''; drawRecord(); c.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' }); });
 $('recTags').addEventListener('click', e => {
@@ -489,17 +574,20 @@ $('recGo').onclick = () => {
 const tr = { from: 'food', to: 'team' };
 function initTransfer(o) {
   tr.from = o.from || selectedPool() || tr.from; if (tr.to === tr.from) tr.to = st.pools.find(p => p.id !== tr.from).id;
-  $('trNote').value = ''; keypads.tr.value = ''; keypads.tr.amtEl = $('trAmt'); keypads.tr.onChange = drawTransfer; drawTransfer();
+  $('trNote').value = ''; keypads.tr.value = ''; keypads.tr.amtEl = $('trAmt'); keypads.tr.onChange = drawTrAmt; drawTransfer();
 }
-function drawTransfer(pressed) {
+function drawTrAmt(pressed) {
   const v = toCents(keypads.tr.value || '0'), b = st.bal[tr.from] || 0, over = v > b;
-  $('trFrom').innerHTML = st.pools.map(p => chipHTML(p, p.id === tr.from ? 'on' : '')).join('');
-  $('trTo').innerHTML = st.pools.map(p => chipHTML(p, p.id === tr.to ? 'on' : p.id === tr.from ? 'off' : '')).join('');
   $('trV').innerHTML = `<small>¥</small>${keypads.tr.value || '0'}`;
   const was = $('trAmt').classList.contains('over'); $('trAmt').classList.toggle('over', over);
   $('trHint').innerHTML = over ? `${pnameHTML(tr.from)}只剩 ${yuan(b)}` : v > 0 ? `${pnameHTML(tr.from)}剩 ${yuan(b - v)}<br>${pnameHTML(tr.to)}變成 ${yuan((st.bal[tr.to] || 0) + v)}` : `${pnameHTML(tr.from)} → ${pnameHTML(tr.to)}`;
   $('trGo').disabled = !(v > 0) || over || st.busy;
   if (pressed === true) { if (!was && over) shake($('trAmt')); else bump($('trV')); }
+}
+function drawTransfer() {
+  $('trFrom').innerHTML = st.pools.map(p => chipHTML(p, p.id === tr.from ? 'on' : '')).join('');
+  $('trTo').innerHTML = st.pools.map(p => chipHTML(p, p.id === tr.to ? 'on' : p.id === tr.from ? 'off' : '')).join('');
+  drawTrAmt();
 }
 $('trFrom').addEventListener('click', e => { const c = e.target.closest('.chip'); if (!c) return; tr.from = c.dataset.p; if (tr.to === tr.from) tr.to = st.pools.find(p => p.id !== tr.from).id; drawTransfer(); });
 $('trTo').addEventListener('click', e => { const c = e.target.closest('.chip'); if (!c) return; tr.to = c.dataset.p; drawTransfer(); });
@@ -621,7 +709,7 @@ function applyFormFactor() {
   if (isDesk) { mode = 'stack'; } else { sel = mode === 'detail' ? sel : null; detailO.set(mode === 'detail' ? 1 : 0); }
   metrics(); layout();
 }
-DESK_MQ.addEventListener('change', () => { if (mp.t > 0) closeSheet(); applyFormFactor(); applyLens(); });
+DESK_MQ.addEventListener('change', () => { if (mp.t > 0) closeSheet(); applyFormFactor(); applyLens(); sizeLens(); });
 
 /* 電腦鍵盤：數字直接輸入金額，Enter 記下，Esc 關閉，N / I / T 開面板 */
 document.addEventListener('keydown', e => {
@@ -766,7 +854,8 @@ async function boot() {
 }
 /* 預熱詳情頁，第一次點開不頓 */
 function prewarm() { if (!cards.length || mode !== 'stack' || isDesk) return; sel = cards[0]; fillDetail(); detail.style.opacity = '.002';
-  requestAnimationFrame(() => requestAnimationFrame(() => { if (mode === 'stack') { detail.style.opacity = '0'; sel = null; } })); }
+  const warmLens = sizeLens() && !lensOn; if (warmLens) blob.style.opacity = '.002';      // 透鏡的濾鏡也先畫一次，第一次按底欄不頓
+  requestAnimationFrame(() => requestAnimationFrame(() => { if (mode === 'stack') { detail.style.opacity = '0'; sel = null; } if (warmLens && !lensOn) blob.style.opacity = 0; })); }
 
 /* ======================= 玻璃細節 ======================= */
 const glassEls = [...document.querySelectorAll('.glass')];
@@ -802,7 +891,36 @@ function applyLens() {
   const f = 'url(#lens-cap) saturate(1.9) brightness(1.05)'; capsule.style.backdropFilter = f; capsule.style.webkitBackdropFilter = f;
 }
 
+/* 透鏡的折射：一張位移貼圖。中間不動（放大由複製內容的 scale 負責），邊緣一圈往外取樣、越靠邊取得越遠，
+   像魚眼一樣把透鏡外面的圖形擠進邊上；三個色版用不同強度各位移一次，分別染成青、洋紅、黃再相乘，
+   對得上的地方還原成原色，對不上的邊緣就是色散。
+   濾鏡是掛在透鏡內容（.lens-in 的背景圖）上的普通 filter，Safari 和 iPhone 都支援（backdrop-filter 用 SVG 濾鏡只有 Chrome 支援）。 */
+let lensN = 0;
+function buildLens() {
+  const { w, h, e } = LENS, fw = w + 2 * e, k = 2, W2 = fw * k, H2 = h * k, r = h / 2, bezX = Math.min(26, h * .32), bezY = 9, A = e - 4;   // 上下的折射帶要窄，不能壓到圖示和文字
+  const cv = document.createElement('canvas'); cv.width = W2; cv.height = H2; const cx = cv.getContext('2d'), img = cx.createImageData(W2, H2), d = img.data;
+  for (let y = 0; y < H2; y++) for (let x = 0; x < W2; x++) {
+    const px = (x + .5) / k - fw / 2, py = (y + .5) / k - h / 2, qx = Math.abs(px) - (w / 2 - r), qy = Math.abs(py) - (h / 2 - r);
+    const depth = r - Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) - Math.min(Math.max(qx, qy), 0);
+    let nx = 0, ny = 0, f = 0;
+    if (depth > 0) {
+      if (qx > 0 && qy > 0) { const L = Math.hypot(qx, qy) || 1; nx = qx / L * Math.sign(px); ny = qy / L * Math.sign(py); } else if (qx > qy) nx = Math.sign(px); else ny = Math.sign(py);
+      const t = clamp(1 - depth / (bezY + (bezX - bezY) * nx * nx)); f = t * t;
+    }
+    const o = (y * W2 + x) * 4; d[o] = 128 + nx * f * 127; d[o + 1] = 128 + ny * f * 127 * .3; d[o + 2] = 128; d[o + 3] = 255;   // 上下沒有東西可擠，位移小一些
+  }
+  cx.putImageData(img, 0, 0);
+  const id = 'lens-blob-' + (++lensN), disp = (s, res) => `<feDisplacementMap in="SourceGraphic" in2="map" scale="${(2 * A * s).toFixed(1)}" xChannelSelector="R" yChannelSelector="G" result="${res}"/>`;
+  $('defsLens').innerHTML = `<filter id="${id}" x="0" y="0" width="${fw}" height="${h}" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+    <feImage href="${cv.toDataURL()}" x="0" y="0" width="${fw}" height="${h}" preserveAspectRatio="none" result="map"/>
+    ${disp(.74, 'd1')}<feColorMatrix in="d1" type="matrix" values="1 0 0 0 0  0 0 0 0 1  0 0 0 0 1  0 0 0 1 0" result="c"/>
+    ${disp(.87, 'd2')}<feColorMatrix in="d2" type="matrix" values="0 0 0 0 1  0 1 0 0 0  0 0 0 0 1  0 0 0 1 0" result="m"/>
+    ${disp(1, 'd3')}<feColorMatrix in="d3" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 1 0 0  0 0 0 1 0" result="y"/>
+    <feBlend in="c" in2="m" mode="multiply" result="cm"/><feBlend in="cm" in2="y" mode="multiply"/></filter>`;
+  lensIn.style.filter = lensIn.style.webkitFilter = `url(#${id})`;
+}
+
 /* ======================= 啟動 ======================= */
-let rT; addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(() => { metrics(); applyLens(); if (mode === 'detail' || isDesk) layout(); else cards.forEach((c, i) => c.y.set(CARD_TOP + i * STEP)); if (mp.t === 1) measure(); kick(); }, 80); });
-applyFormFactor(); applyLens(); boot();
+let rT; addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(() => { metrics(); applyLens(); sizeLens(); if (mode === 'detail' || isDesk) layout(); else cards.forEach((c, i) => c.y.set(CARD_TOP + i * STEP)); if (mp.t === 1) measure(); kick(); }, 80); });
+applyFormFactor(); applyLens(); sizeLens(); boot();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});

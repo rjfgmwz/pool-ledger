@@ -54,17 +54,22 @@
   <button class="glass topbtn" id="topBtn" aria-label="選單"><span class="dots">···</span><span class="done">完成</span></button>
   <nav class="dock">
     <div class="glass capsule" id="capsule">
-      <i class="blob" id="blob"></i>
-      <button data-page="income"><svg class="ico" viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19.5h14"/></svg>收入</button>
-      <button data-page="transfer"><svg class="ico" viewBox="0 0 24 24"><path d="M5 8h13l-3.5-3.5M19 16H6l3.5 3.5"/></svg>劃轉</button>
-      <button data-page="stats"><svg class="ico" viewBox="0 0 24 24"><path d="M6 19v-7M12 19V5M18 19v-4"/></svg>統計</button>
+      <div class="cap-items" id="capItems">
+        <button data-page="income"><svg class="ico" viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19.5h14"/></svg>收入</button>
+        <button data-page="transfer"><svg class="ico" viewBox="0 0 24 24"><path d="M5 8h13l-3.5-3.5M19 16H6l3.5 3.5"/></svg>劃轉</button>
+        <button data-page="stats"><svg class="ico" viewBox="0 0 24 24"><path d="M6 19v-7M12 19V5M18 19v-4"/></svg>統計</button>
+      </div>
+      <div class="lens" id="blob" aria-hidden="true"><i class="lens-glass"></i><i class="lens-in" id="lensIn"></i><i class="lens-rim"></i></div>
     </div>
     <button class="glass dark plus" id="plus" aria-label="記一筆"><svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
   </nav>
 
   <div class="scrim" id="scrim"></div>
-  <div class="glass morph" id="morph">
+  <i class="mshadow" id="mshadow"></i>
+  <div class="morph" id="morph">
+    <i class="mbg"></i>
     <i class="tint" id="tint"></i>
+    <i class="mdeco" id="mdeco"></i>
     <span class="mplus" id="mplus"><svg class="ico" viewBox="0 0 24 24" style="width:26px;height:26px;stroke-width:2.2"><path d="M12 5v14M5 12h14"/></svg></span>
     <div class="sheet-in" id="sheetIn">
       <div class="grabzone" id="grabzone"><div class="grab"><i></i></div>
@@ -128,7 +133,7 @@
   </form>
   <div class="boot" id="boot">額度池</div>
 </div>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs id="defs"></defs></svg>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs id="defs"></defs><defs id="defsLens"></defs></svg>
 <script src="config.js"></script>
 <script src="db.js"></script>
 <script src="app.js"></script>

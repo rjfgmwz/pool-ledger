@@ -11,7 +11,7 @@
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;overflow:hidden;background:var(--paper)}
 body{font-family:var(--hei);color:var(--ink);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-text-size-adjust:100%}
-button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;touch-action:manipulation}
 input{font:inherit;color:inherit;-webkit-user-select:text;user-select:text}
 .app{position:fixed;inset:0;overflow:hidden;background:var(--paper)}
 @media (min-width:560px) and (max-width:899.98px), (min-width:560px) and (max-height:559.98px){
@@ -57,7 +57,7 @@ input{font:inherit;color:inherit;-webkit-user-select:text;user-select:text}
   background:repeating-radial-gradient(circle,transparent 0 5px,rgba(255,255,255,.9) 5px 5.6px);
   -webkit-mask:radial-gradient(circle,#000 30%,transparent 70%);mask:radial-gradient(circle,#000 30%,transparent 70%)}
 .card .sheen{position:absolute;inset:0;pointer-events:none;background:linear-gradient(115deg,rgba(255,255,255,.18),rgba(255,255,255,0) 40%,rgba(255,255,255,0) 72%,rgba(255,255,255,.07))}
-.card .shine{position:absolute;inset:0;pointer-events:none;opacity:0;background:radial-gradient(circle 160px at var(--mx,50%) var(--my,30%),rgba(255,255,255,.32),rgba(255,255,255,0) 70%)}
+.card .shine{position:absolute;inset:0;pointer-events:none;opacity:0;will-change:opacity;background:radial-gradient(circle 160px at var(--mx,50%) var(--my,30%),rgba(255,255,255,.32),rgba(255,255,255,0) 70%)}
 .card .glyph{position:absolute;right:14px;bottom:-34px;font-family:var(--sung);font-weight:600;font-size:150px;line-height:1;opacity:.11;pointer-events:none}
 .card .row{position:relative;z-index:1;display:flex;justify-content:space-between;align-items:baseline;padding:18px 20px 0}
 .card .n{font-family:var(--sung);font-weight:600;font-size:19px;letter-spacing:.1em}
@@ -115,26 +115,56 @@ input{font:inherit;color:inherit;-webkit-user-select:text;user-select:text}
 .acts .primary{background:var(--ink);color:#fff}
 
 /* ---------- 浮動控制 ---------- */
-.topbtn{position:absolute;right:20px;height:44px;width:44px;border-radius:22px;z-index:28;transition:width .42s cubic-bezier(.3,1.35,.5,1);overflow:hidden}
+.topbtn{position:absolute;right:20px;height:44px;width:44px;border-radius:22px;z-index:28;transition:width .42s cubic-bezier(.3,1.35,.5,1);overflow:hidden;will-change:transform;touch-action:none}
 .topbtn span{position:absolute;inset:0;display:grid;place-items:center;font-size:15px;transition:opacity .2s,transform .35s cubic-bezier(.3,1.4,.5,1)}
 .topbtn .dots{font:700 18px var(--num);letter-spacing:1px}
 .topbtn .done{opacity:0;transform:scale(.7);font-weight:600}
 .topbtn.on{width:72px}.topbtn.on .dots{opacity:0;transform:scale(.7)}.topbtn.on .done{opacity:1;transform:none}
 .dock{position:absolute;left:16px;right:16px;bottom:calc(max(var(--sb),12px) + 10px);height:64px;display:flex;gap:10px;z-index:28}
-.capsule{flex:1;border-radius:32px;display:flex;align-items:stretch;padding:4px;touch-action:none;will-change:transform}
+.capsule{flex:1;border-radius:32px;padding:4px;touch-action:none;will-change:transform}
 .capsule.moving{-webkit-backdrop-filter:blur(12px) saturate(1.9) brightness(1.04)!important;backdrop-filter:blur(12px) saturate(1.9) brightness(1.04)!important}
-.capsule button{flex:1;position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:11px;color:#3A3936}
+.cap-items{position:relative;z-index:2;height:100%;display:flex;align-items:stretch}
+.capsule button{flex:1;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:11px;color:#3A3936}
 .ico{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.blob{position:absolute;top:4px;bottom:4px;left:0;border-radius:28px;z-index:1;opacity:0;pointer-events:none;will-change:transform,opacity;background:rgba(255,255,255,.55);
-  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.9),inset 0 1px 1px rgba(255,255,255,1),inset 0 -6px 12px -6px rgba(0,0,0,.08),0 6px 16px -8px rgba(0,0,0,.25)}
+/* 按住時浮起的透鏡：比底欄大一圈，裡面是底欄內容的放大折射像（見 app.js 的 drawLensImage / buildLens）。
+   結構是試出來的，改之前先看這裡（2026-11 在 Chrome、Mac 版 WebKit、iOS 27 模擬器的 Safari 三處對照過）：
+   .lens       帶 transform 的那一層，左右各比看得見的透鏡多出 --le，邊緣才取得到透鏡外面的內容。
+               WebKit 把 SVG 濾鏡的座標原點算在最近一個有 transform 的祖先上（不是掛濾鏡的元素自己），
+               所以 .lens-in 必須和 .lens 同大、原點重合，中間不能再夾一層有位移的容器。
+   .lens-in    掛濾鏡，用 clip-path 把結果裁成透鏡的形狀。它不能有任何子元素：內容是一張背景圖，靠 background-position 移動。
+               原因：濾鏡元素裡只要有超出自身範圍的子孫（即使被 overflow 裁掉），Mac 版 WebKit 畫出來就會錯位；
+               把子孫設成合成層可以繞過，但 iOS 的 Safari 又不會對合成層子孫套濾鏡。沒有子孫，三邊結果才一致。
+   .lens-glass / .lens-rim   玻璃本體（底色、高光、投影）與最上面一圈極淡的色散 */
+.lens{position:absolute;left:0;top:50%;width:calc(var(--lw,110px) + 2 * var(--le,40px));height:var(--lh,82px);margin-top:calc(var(--lh,82px) / -2);z-index:5;
+  opacity:0;pointer-events:none;will-change:transform,opacity}
+.lens-glass,.lens-rim{position:absolute;top:0;bottom:0;left:var(--le,40px);right:var(--le,40px);border-radius:calc(var(--lh,82px) / 2);pointer-events:none}
+.lens-glass{background:radial-gradient(120% 80% at 50% -10%,rgba(255,255,255,.3),rgba(255,255,255,.05) 62%),rgba(255,255,255,.05);
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.75),inset 0 1.5px 1.5px rgba(255,255,255,.95),inset 0 -1.5px 1.5px rgba(255,255,255,.55),
+    inset 0 0 9px 1px rgba(255,255,255,.5),inset 0 -12px 16px -12px rgba(30,30,50,.2),
+    0 12px 28px -8px rgba(20,20,40,.36),0 3px 8px -2px rgba(20,20,40,.14)}
+.lens-rim{padding:2.5px;opacity:.5;filter:blur(1.5px);
+  background:conic-gradient(from 300deg,rgba(120,170,255,.9),rgba(255,255,255,.2) 12%,rgba(255,170,110,.8) 24%,rgba(255,255,255,.15) 38%,rgba(255,255,255,.1) 50%,rgba(170,120,255,.8) 62%,rgba(255,255,255,.2) 74%,rgba(110,230,200,.7) 86%,rgba(120,170,255,.9));
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+.lens-in{position:absolute;inset:0;background-repeat:no-repeat;-webkit-clip-path:inset(0 var(--le,40px) round calc(var(--lh,82px) / 2));clip-path:inset(0 var(--le,40px) round calc(var(--lh,82px) / 2))}
 .plus{width:64px;flex:none;border-radius:32px;display:grid;place-items:center;will-change:transform,opacity;touch-action:none}
 .plus .ico{width:26px;height:26px;stroke-width:2.2}
 
 /* ---------- 變形面板 ---------- */
-.scrim{position:absolute;inset:0;background:#121214;opacity:0;pointer-events:none;z-index:40}
-.morph{position:absolute;left:0;top:0;z-index:41;overflow:hidden;visibility:hidden;will-change:transform,width,height;background:rgba(250,249,246,.78)}
-.morph .tint{position:absolute;inset:0;background:rgba(24,24,28,.86);z-index:0;pointer-events:none}
-.morph .mplus{position:absolute;inset:0;display:grid;place-items:center;z-index:1;pointer-events:none;color:#fff}
+.scrim{position:absolute;inset:0;background:#121214;opacity:0;pointer-events:none;z-index:40;will-change:opacity}
+/* 面板本體每幀改寬高，所以它自己不畫任何東西（背景、光澤、陰影都放在合成層子元素裡），開合時不用重繪 */
+.morph{position:absolute;left:0;top:0;z-index:41;overflow:hidden;visibility:hidden;will-change:transform,width,height;isolation:isolate;
+  -webkit-backdrop-filter:blur(12px) saturate(1.9) brightness(1.04);backdrop-filter:blur(12px) saturate(1.9) brightness(1.04)}
+.morph .mbg{position:absolute;inset:0;background:rgba(250,249,246,.78);z-index:0;pointer-events:none;will-change:opacity}
+.morph .tint{position:absolute;inset:0;background:rgba(24,24,28,.86);z-index:0;pointer-events:none;will-change:opacity}
+.morph .mplus{position:absolute;left:50%;top:50%;width:64px;height:64px;margin:-32px 0 0 -32px;display:grid;place-items:center;z-index:1;pointer-events:none;color:#fff;will-change:opacity}
+.morph .mdeco{position:absolute;left:0;top:0;z-index:4;pointer-events:none;opacity:0;will-change:transform,opacity;border-radius:40px;
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.65),inset 0 1.5px 1px -.5px rgba(255,255,255,.95),inset 0 -1.5px 1px -.5px rgba(255,255,255,.45),inset 0 0 24px -8px rgba(255,255,255,.8)}
+.mdeco:before{content:"";position:absolute;inset:0;border-radius:inherit;background:radial-gradient(circle 90px at 28% 0%,rgba(255,255,255,.4),rgba(255,255,255,0) 70%)}
+.mdeco:after{content:"";position:absolute;inset:0;border-radius:inherit;padding:1.1px;
+  background:conic-gradient(from 210deg,rgba(255,255,255,.95),rgba(255,255,255,.12) 20%,rgba(255,255,255,.04) 38%,rgba(255,255,255,.7) 52%,rgba(255,255,255,.1) 72%,rgba(255,255,255,.95));
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+.mshadow{position:absolute;left:0;top:0;z-index:40;pointer-events:none;opacity:0;border-radius:40px;will-change:transform,opacity;
+  box-shadow:0 14px 34px -14px rgba(20,20,30,.38),0 2px 6px -2px rgba(20,20,30,.12)}
 .sheet-in{position:absolute;left:0;top:0;z-index:2;padding:8px 16px 16px;transform-origin:50% 100%;will-change:transform,opacity;display:flex;flex-direction:column}
 .page{display:none;flex-direction:column;min-height:0}
 .page.on{display:flex}
@@ -154,7 +184,7 @@ input{font:inherit;color:inherit;-webkit-user-select:text;user-select:text}
 .chip.on{box-shadow:0 0 0 2px rgba(250,249,246,.9),0 0 0 4px var(--ink);transform:translateY(-2px) scale(1.03)}
 .chip.off{opacity:.25;pointer-events:none}
 .amt{background:rgba(255,255,255,.66);border-radius:18px;margin-top:12px;padding:10px 18px;display:flex;justify-content:space-between;align-items:center;min-height:74px;box-shadow:inset 0 1px 0 rgba(255,255,255,.9);flex:none}
-.amt b{font:300 44px var(--num);letter-spacing:-.02em;font-variant-numeric:tabular-nums;display:inline-block;transform-origin:0 60%}
+.amt b{font:300 44px var(--num);letter-spacing:-.02em;font-variant-numeric:tabular-nums;display:inline-block;transform-origin:0 60%;will-change:transform}
 .amt b small{font-size:22px;color:var(--muted);margin-right:4px}
 .amt span{font-size:12px;color:var(--muted);text-align:right;line-height:1.5}
 .amt.over b,.amt.over span{color:var(--warn)}
@@ -165,10 +195,11 @@ input{font:inherit;color:inherit;-webkit-user-select:text;user-select:text}
 .tags .on{background:var(--ink);color:#fff}
 .note{margin-top:10px;height:42px;border-radius:12px;background:rgba(255,255,255,.6);border:0;outline:0;padding:0 14px;font-size:15px;flex:none}
 .note::placeholder{color:#A9A7A2}
-.keys{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0;flex:none}
-.keys button{height:48px;border-radius:14px;background:rgba(255,255,255,.66);font:400 23px var(--num);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 1px 2px rgba(0,0,0,.06);transition:transform .25s cubic-bezier(.3,1.6,.5,1),background .15s}
-.keys button:active{transform:scale(.93);background:rgba(255,255,255,.95);transition-duration:.06s}
+.keys{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0;flex:none;touch-action:none}
+/* 按下就響應：縮放由彈簧寫 transform（每個鍵自己一層，不重繪面板），底色直接切換 */
+.keys button{height:48px;border-radius:14px;background:rgba(255,255,255,.66);font:400 23px var(--num);touch-action:none;will-change:transform;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 1px 2px rgba(0,0,0,.06)}
+.keys button.dn{background:#fff}
 .keys .ico{width:24px;height:24px;stroke-width:1.7}
 .go{width:100%;height:54px;border-radius:27px;background:var(--ink);color:#fff;font-family:var(--sung);font-weight:600;font-size:17px;letter-spacing:.4em;transition:opacity .25s,transform .3s cubic-bezier(.3,1.5,.5,1);flex:none}
 .go:active{transform:scale(.97)}
@@ -267,6 +298,7 @@ input{font:inherit;color:inherit;-webkit-user-select:text;user-select:text}
   .desk .topbtn{left:368px;right:auto}
   .desk .card{left:20px;right:28px}
   .desk .card:hover .shine{opacity:.35}
+  .desk .mdeco,.desk .mshadow{border-radius:30px}
 
   .desk .deskpane{display:flex;flex-direction:column;position:absolute;left:432px;right:0;top:0;bottom:0;overflow:hidden}
   .dk-head{display:flex;justify-content:space-between;align-items:flex-end;gap:20px;padding:40px 40px 18px;border-bottom:1px solid var(--line);flex:none}
