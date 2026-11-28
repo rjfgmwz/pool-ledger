@@ -4,6 +4,4 @@
 window.LEDGER_CONFIG = {
   supabaseUrl: '',
   supabaseAnonKey: '',
-  // 過渡用，之後會刪掉：作者自己以前用雲端版，新版要從這裡把賬讀到本機一次（只讀）。那個專案不開放註冊，別人用不到。
-  legacy: { url: 'https://rbnuotkfckacedqpgesa.supabase.co', key: 'sb_publishable_Vub6NE3tC9STbjMUGtp2sg_75Q3ed5h' },
 };
