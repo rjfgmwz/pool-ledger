@@ -567,9 +567,11 @@ function sheetFrame(p, d) {
     darkOrigin ? n5(1 - clamp(p / .55)) : 0,
     `translate3d(${n2(toR.l)}px,${n2(toR.t + d)}px,0)`, n5(fin * (1 - clamp(d / 400))),
     n5(clamp(p) * .3 * (1 - clamp(d / 600))),
+    n5(clamp((p - .006) / (darkOrigin ? .06 : .1))),                                  // 面板本身：靠近按鈕時淡掉，融回按鈕裡（不會停在按鈕上再突然消失）
+    darkOrigin ? n5(1 - clamp((p - .06) / .06)) : 1,                         // 記賬圓鈕：面板還蓋著它的時候就先回來，接著面板淡出
   ];
 }
-const SHEET_TRACKS = [[morph, { transform: 0 }], [mfix, { transform: 1 }], [sheetIn, { transform: 2, opacity: 3 }], [mdeco, { transform: 4, opacity: 5 }],
+const SHEET_TRACKS = [[morph, { transform: 0, opacity: 12 }], [plusBtn, { opacity: 13 }], [mfix, { transform: 1 }], [sheetIn, { transform: 2, opacity: 3 }], [mdeco, { transform: 4, opacity: 5 }],
   [mplus, { transform: 6, opacity: 7 }], [tint, { opacity: 8 }], [mshadow, { transform: 9, opacity: 10 }], [scrim, { opacity: 11 }]];
 function sheetRadius(p) { const { sx, sy } = sheetGeo(p), r = lerp(fromR.r, isDesk ? 30 : 40, clamp(p)); morph.style.borderRadius = `${n2(r / sx)}px / ${n2(r / sy)}px`; }
 function applySheet(p, d) { const fr = sheetFrame(p, d); for (const [el, props] of SHEET_TRACKS) for (const k in props) el.style[k] = fr[props[k]]; sheetRadius(p); }
@@ -582,7 +584,7 @@ function sheetLoop() { if (!run) return; syncSheet(); sheetRadius(mp.v); run.raf
 function dropRun() { if (!run) return; clearTimeout(run.timer); cancelAnimationFrame(run.raf); for (const a of run.anims) a.cancel(); run = null; }
 function settleSheet() {
   dropRun(); mp.v = mp.t; mp.vel = 0; md.v = 0; md.vel = 0; applySheet(mp.v, 0);
-  if (mp.t === 0) { morph.style.visibility = 'hidden'; plusBtn.style.opacity = 1; }
+  if (mp.t === 0) morph.style.visibility = 'hidden';
 }
 /* 讓面板從目前的狀態彈到 target（1 開、0 關）；下拉距離同時彈回 0 */
 function playSheet(target, cfg, dCfg = cfg, dVel) {
@@ -593,11 +595,11 @@ function playSheet(target, cfg, dCfg = cfg, dVel) {
   for (let i = 0; i < SHEET_HZ * 2; i++) {
     for (let s = 0; s < 4; s++) { pv += (-cfg.k * (p - target) - cfg.c * pv) * h; p += pv * h; dv += (-dCfg.k * d - dCfg.c * dv) * h; d += dv * h; }
     P.push(p); PV.push(pv); D.push(d); DV.push(dv);
-    if (Math.abs(p - target) < .0012 && Math.abs(pv) < .02 && Math.abs(d) < .3 && Math.abs(dv) < 4) break;
+    if (Math.abs(p - target) < (target ? .0012 : .004) && Math.abs(pv) < (target ? .02 : .08) && Math.abs(d) < .3 && Math.abs(dv) < 4) break;   // 關閉的尾巴看不見（面板已淡掉），不用拖
   }
   const n = P.length - 1; P[n] = target; PV[n] = 0; D[n] = 0; DV[n] = 0;
   if (n < 2 || !morph.animate) { for (const a of old?.anims || []) a.cancel(); return settleSheet(); }
-  morph.style.visibility = 'visible'; plusBtn.style.opacity = darkOrigin ? 0 : 1;
+  morph.style.visibility = 'visible';
   const frames = P.map((p, i) => sheetFrame(p, D[i])), dur = n * 1000 / SHEET_HZ, anims = [];
   for (const [el, props] of SHEET_TRACKS) {
     const keys = Object.keys(props); for (const k of keys) el.style[k] = frames[n][props[k]];            // 行內樣式先寫成終點，動畫播完直接交棒，不會閃
@@ -605,7 +607,8 @@ function playSheet(target, cfg, dCfg = cfg, dVel) {
     anims.push(el.animate(frames.map(fr => { const o = {}; for (const k of keys) o[k] = fr[props[k]]; return o; }), { duration: dur, fill: 'both', easing: 'linear' }));
   }
   for (const a of old?.anims || []) a.cancel();
-  run = { t0: performance.now(), step: 1000 / SHEET_HZ, P, PV, D, DV, anims, timer: setTimeout(settleSheet, dur + 40), raf: 0 };
+  const me = run = { t0: performance.now(), step: 1000 / SHEET_HZ, P, PV, D, DV, anims, timer: setTimeout(settleSheet, dur + 60), raf: 0 };
+  if (anims[0]) anims[0].onfinish = () => { if (run === me) settleSheet(); };
   sheetRadius(mp.v); run.raf = requestAnimationFrame(sheetLoop);
 }
 function renderMorph() {
