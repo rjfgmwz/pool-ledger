@@ -162,12 +162,14 @@ input{font:inherit;color:inherit;-webkit-user-select:text;user-select:text}
 
 /* ---------- 變形面板 ---------- */
 .scrim{position:absolute;inset:0;background:#121214;opacity:0;pointer-events:none;z-index:40;will-change:opacity}
-/* 面板本體每幀改寬高，所以它自己不畫任何東西（背景、光澤、陰影都放在合成層子元素裡），開合時不用重繪 */
-.morph{position:absolute;left:0;top:0;z-index:41;overflow:hidden;visibility:hidden;will-change:transform,width,height;isolation:isolate;
+/* 面板本體固定成最終大小，開合只縮放（.mfix 反向縮放，內容不變形）；它自己不畫任何東西，背景、光澤、陰影都是獨立合成層。
+   開合動畫只碰 transform / opacity，交給合成器跑；不要再每幀改它的寬高 */
+.morph{position:absolute;left:0;top:0;z-index:41;overflow:hidden;visibility:hidden;transform-origin:0 0;border-radius:40px;will-change:transform;isolation:isolate;
   -webkit-backdrop-filter:blur(12px) saturate(1.9) brightness(1.04);backdrop-filter:blur(12px) saturate(1.9) brightness(1.04)}
 .morph .mbg{position:absolute;inset:0;background:rgba(250,249,246,.78);z-index:0;pointer-events:none;will-change:opacity}
 .morph .tint{position:absolute;inset:0;background:rgba(24,24,28,.86);z-index:0;pointer-events:none;will-change:opacity}
-.morph .mplus{position:absolute;left:50%;top:50%;width:64px;height:64px;margin:-32px 0 0 -32px;display:grid;place-items:center;z-index:1;pointer-events:none;color:#fff;will-change:opacity}
+.mfix{position:absolute;left:0;top:0;width:0;height:0;z-index:1;transform-origin:0 0;will-change:transform}
+.morph .mplus{position:absolute;left:0;top:0;width:64px;height:64px;display:grid;place-items:center;z-index:1;pointer-events:none;color:#fff;opacity:0;will-change:transform,opacity}
 .morph .mdeco{position:absolute;left:0;top:0;z-index:4;pointer-events:none;opacity:0;will-change:transform,opacity;border-radius:40px;
   box-shadow:inset 0 0 0 .5px rgba(255,255,255,.65),inset 0 1.5px 1px -.5px rgba(255,255,255,.95),inset 0 -1.5px 1px -.5px rgba(255,255,255,.45),inset 0 0 24px -8px rgba(255,255,255,.8)}
 .mdeco:before{content:"";position:absolute;inset:0;border-radius:inherit;background:radial-gradient(circle 90px at 28% 0%,rgba(255,255,255,.4),rgba(255,255,255,0) 70%)}

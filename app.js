@@ -470,8 +470,9 @@ capsule.addEventListener('pointermove', e => { if (!capG) return; const x = capL
 const lensOff = () => { ls.to(.7, SP(.4, .9)); bo.to(0, SP(.26, 1)); };
 capsule.addEventListener('pointerup', () => {
   if (!capG) return; const b = capG.btn; capG = null;
-  bx.to(btnCenter(b), SP(.3, .75)); capS.to(1, SP(.4, .5)); lensT = setTimeout(lensOff, 140);
   openSheet(b.dataset.page, b);
+  if (mp.t === 1) { bx.set(bx.v); ls.set(ls.v); bo.to(0, SP(.14, 1)); capS.to(1, SP(.3, .8)); }      // 面板要出來了：透鏡定住、只淡出（只動 opacity，不重繪），別跟面板搶
+  else { bx.to(btnCenter(b), SP(.3, .75)); capS.to(1, SP(.4, .5)); lensT = setTimeout(lensOff, 140); }
 });
 capsule.addEventListener('pointercancel', () => { capG = null; lensOff(); capS.to(1); });
 function holePath(cx, cy, w, h) {
@@ -524,66 +525,120 @@ function renderPress() {
   }
 }
 
-/* ======================= 變形面板 ======================= */
-const morph = $('morph'), sheetIn = $('sheetIn'), tint = $('tint'), mplus = $('mplus'), scrim = $('scrim'), mdeco = $('mdeco'), mshadow = $('mshadow');
-let decoKey = '';
-const mp = new Spring(0, SP(.5, .84), .0005), md = new Spring(0, SP(.45, .9), .1);
-let sheetH = 600, fromR = { l: 0, t: 0, w: 64, h: 64, r: 32 }, originEl = null, darkOrigin = true, page = null;
+/* ======================= 變形面板 =======================
+   面板一開始就是最終大小，開合只動 transform / opacity：外層（.morph）縮放成按鈕到面板之間的矩形，
+   內層（.mfix）反向縮放，所以內容不變形。全程不改寬高，不排版、不重繪。
+   動畫不走上面的 rAF 彈簧：先用同一條彈簧公式把每一幀算好，再交給 Web Animations 播。
+   transform / opacity 由系統合成器執行，不佔主線程，主線程忙的時候照樣滿幀，高刷新率螢幕也跟得上。
+   只有圓角不是合成器屬性：sheetLoop() 每幀補償縮放（主線程慢了也只是圓角略遲，不影響位移）。 */
+const morph = $('morph'), mfix = $('mfix'), sheetIn = $('sheetIn'), tint = $('tint'), mplus = $('mplus'), scrim = $('scrim'), mdeco = $('mdeco'), mshadow = $('mshadow');
+const mp = { v: 0, t: 0, vel: 0 }, md = { v: 0, vel: 0 };        // 開合進度（0 按鈕 → 1 面板）、往下拖的距離
+const SHEET_OPEN = SP(.32, .84), SHEET_CLOSE = SP(.32, .95), SHEET_HZ = 120;
+let sheetH = 600, fromR = { l: 0, t: 0, w: 64, h: 64, r: 32 }, toR = { l: 8, t: 0, w: 300, h: 600 }, originEl = null, darkOrigin = true, page = null, run = null, decoKey = '', sheetDirty = false;
 const TITLES = { record: '記一筆', transfer: '劃轉', income: '收入', stats: '統計', menu: '設定', card: '新增卡片' };
 const sheetW = () => isDesk ? Math.min(460, W() - 48) : W() - 16;
 function measure() {
-  sheetIn.style.width = sheetW() + 'px';
+  const sw = sheetW(); sheetIn.style.width = sw + 'px';
   const maxH = isDesk ? H() - 64 : H() - TOP - 24;
   sheetIn.style.height = page === 'stats' ? Math.min(maxH, 760) + 'px' : '';
   sheetH = Math.min(sheetIn.offsetHeight, maxH);
   if (page !== 'stats' && sheetIn.offsetHeight > maxH) sheetIn.style.height = maxH + 'px';
+  toR = isDesk ? { l: (W() - sw) / 2, t: (H() - sheetH) / 2, w: sw, h: sheetH } : { l: 8, t: H() - 8 - sheetH, w: sw, h: sheetH };
+  const dk = sw + 'x' + sheetH; if (dk !== decoKey) { decoKey = dk; for (const el of [morph, mdeco, mshadow]) { el.style.width = sw + 'px'; el.style.height = sheetH + 'px'; } }
   const ar = app.getBoundingClientRect(), r = (originEl || plusBtn).getBoundingClientRect();
-  fromR = { l: r.left - ar.left, t: r.top - ar.top, w: r.width, h: r.height, r: Math.min(r.height / 2, 32) };
+  fromR = { l: r.left - ar.left, t: r.top - ar.top, w: r.width, h: r.height, r: Math.min(r.height / 2, 32) }; sheetDirty = true;
+}
+/* 進度 p、下拉 d 時各層的樣子。順序對應 SHEET_TRACKS */
+const n2 = x => Math.round(x * 100) / 100, n5 = x => Math.round(x * 1e5) / 1e5;
+function sheetGeo(p) {
+  const pw = clamp(p, 0, 1.06), w = lerp(fromR.w, toR.w, Math.min(p * 1.15, Math.max(1, Math.min(p, 1.02)))), h = lerp(fromR.h, toR.h, pw);   // 寬度先到位；停穩時剛好是最終大小（縮放 = 1）
+  return { pw, w, h, sx: w / toR.w, sy: h / toR.h };
+}
+function sheetFrame(p, d) {
+  const { pw, w, h, sx, sy } = sheetGeo(p);
+  const l = lerp(fromR.l + fromR.w / 2, toR.l + toR.w / 2, pw) - w / 2, t = lerp(fromR.t + fromR.h, toR.t + toR.h, pw) - h + d;
+  const co = clamp((p - .18) / .4), fin = clamp((p - .5) / .5), at = `translate3d(${n2((w - toR.w) / 2)}px,${n2(h - toR.h)}px,0)`;
+  return [
+    `translate3d(${n2(l)}px,${n2(t)}px,0) scale(${n5(sx)},${n5(sy)})`,
+    `scale(${n5(1 / sx)},${n5(1 / sy)})`,
+    `${at} scale(${n5(lerp(.94, 1, co))})`, n5(co),
+    at, n5(fin),
+    `translate3d(${n2(w / 2 - 32)}px,${n2(h / 2 - 32)}px,0)`, darkOrigin ? n5(1 - clamp(p / .2)) : 0,
+    darkOrigin ? n5(1 - clamp(p / .55)) : 0,
+    `translate3d(${n2(toR.l)}px,${n2(toR.t + d)}px,0)`, n5(fin * (1 - clamp(d / 400))),
+    n5(clamp(p) * .3 * (1 - clamp(d / 600))),
+  ];
+}
+const SHEET_TRACKS = [[morph, { transform: 0 }], [mfix, { transform: 1 }], [sheetIn, { transform: 2, opacity: 3 }], [mdeco, { transform: 4, opacity: 5 }],
+  [mplus, { transform: 6, opacity: 7 }], [tint, { opacity: 8 }], [mshadow, { transform: 9, opacity: 10 }], [scrim, { opacity: 11 }]];
+function sheetRadius(p) { const { sx, sy } = sheetGeo(p), r = lerp(fromR.r, isDesk ? 30 : 40, clamp(p)); morph.style.borderRadius = `${n2(r / sx)}px / ${n2(r / sy)}px`; }
+function applySheet(p, d) { const fr = sheetFrame(p, d); for (const [el, props] of SHEET_TRACKS) for (const k in props) el.style[k] = fr[props[k]]; sheetRadius(p); }
+/* 播到一半時，目前實際走到哪（給打斷、接手用） */
+function syncSheet() {
+  if (!run) return; const k = clamp(Math.round((performance.now() - run.t0) / run.step), 0, run.P.length - 1);
+  mp.v = run.P[k]; mp.vel = run.PV[k]; md.v = run.D[k]; md.vel = run.DV[k];
+}
+function sheetLoop() { if (!run) return; syncSheet(); sheetRadius(mp.v); run.raf = requestAnimationFrame(sheetLoop); }
+function dropRun() { if (!run) return; clearTimeout(run.timer); cancelAnimationFrame(run.raf); for (const a of run.anims) a.cancel(); run = null; }
+function settleSheet() {
+  dropRun(); mp.v = mp.t; mp.vel = 0; md.v = 0; md.vel = 0; applySheet(mp.v, 0);
+  if (mp.t === 0) { morph.style.visibility = 'hidden'; plusBtn.style.opacity = 1; }
+}
+/* 讓面板從目前的狀態彈到 target（1 開、0 關）；下拉距離同時彈回 0 */
+function playSheet(target, cfg, dCfg = cfg, dVel) {
+  syncSheet(); const old = run; run = null; if (old) { clearTimeout(old.timer); cancelAnimationFrame(old.raf); }
+  if (dVel != null) md.vel = dVel;
+  mp.t = target; scrim.style.pointerEvents = target === 1 ? 'auto' : 'none';
+  let p = mp.v, pv = mp.vel, d = md.v, dv = md.vel; const P = [p], PV = [pv], D = [d], DV = [dv], h = 1 / SHEET_HZ / 4;
+  for (let i = 0; i < SHEET_HZ * 2; i++) {
+    for (let s = 0; s < 4; s++) { pv += (-cfg.k * (p - target) - cfg.c * pv) * h; p += pv * h; dv += (-dCfg.k * d - dCfg.c * dv) * h; d += dv * h; }
+    P.push(p); PV.push(pv); D.push(d); DV.push(dv);
+    if (Math.abs(p - target) < .0012 && Math.abs(pv) < .02 && Math.abs(d) < .3 && Math.abs(dv) < 4) break;
+  }
+  const n = P.length - 1; P[n] = target; PV[n] = 0; D[n] = 0; DV[n] = 0;
+  if (n < 2 || !morph.animate) { for (const a of old?.anims || []) a.cancel(); return settleSheet(); }
+  morph.style.visibility = 'visible'; plusBtn.style.opacity = darkOrigin ? 0 : 1;
+  const frames = P.map((p, i) => sheetFrame(p, D[i])), dur = n * 1000 / SHEET_HZ, anims = [];
+  for (const [el, props] of SHEET_TRACKS) {
+    const keys = Object.keys(props); for (const k of keys) el.style[k] = frames[n][props[k]];            // 行內樣式先寫成終點，動畫播完直接交棒，不會閃
+    if (keys.every(k => frames.every(fr => fr[props[k]] === frames[0][props[k]]))) continue;                // 整段不變的就不用動畫
+    anims.push(el.animate(frames.map(fr => { const o = {}; for (const k of keys) o[k] = fr[props[k]]; return o; }), { duration: dur, fill: 'both', easing: 'linear' }));
+  }
+  for (const a of old?.anims || []) a.cancel();
+  run = { t0: performance.now(), step: 1000 / SHEET_HZ, P, PV, D, DV, anims, timer: setTimeout(settleSheet, dur + 40), raf: 0 };
+  sheetRadius(mp.v); run.raf = requestAnimationFrame(sheetLoop);
 }
 function renderMorph() {
-  const p = mp.v, vis = !(p < .002 && mp.t === 0);
-  morph.style.visibility = vis ? 'visible' : 'hidden';
-  plusBtn.style.opacity = vis && darkOrigin ? 0 : 1;
   plusBtn.style.transform = `scale(${plusS.v})`;
-  if (!vis) { scrim.style.opacity = 0; scrim.style.pointerEvents = 'none'; mshadow.style.opacity = 0; return; }
-  const sw = sheetW(), toR = isDesk ? { l: (W() - sw) / 2, t: (H() - sheetH) / 2, w: sw, h: sheetH } : { l: 8, t: H() - 8 - sheetH, w: sw, h: sheetH }, pw = clamp(p, 0, 1.06);
-  const w = lerp(fromR.w, toR.w, clamp(p * 1.15, 0, 1.02)), h = lerp(fromR.h, toR.h, pw);
-  const l = lerp(fromR.l + fromR.w / 2, toR.l + toR.w / 2, pw) - w / 2, t = lerp(fromR.t + fromR.h, toR.t + toR.h, pw) - h + md.v;
-  morph.style.width = w + 'px'; morph.style.height = h + 'px';
-  morph.style.borderRadius = lerp(fromR.r, isDesk ? 30 : 40, clamp(p)) + 'px';
-  morph.style.transform = `translate3d(${l}px,${t}px,0)`;
-  tint.style.opacity = darkOrigin ? 1 - clamp(p / .55) : 0; mplus.style.opacity = darkOrigin ? 1 - clamp(p / .2) : 0;
-  const co = clamp((p - .3) / .5);
-  sheetIn.style.opacity = co;
-  sheetIn.style.transform = `translate3d(${(w - toR.w) / 2}px,${h - toR.h}px,0) scale(${lerp(.94, 1, co)})`;
-  // 玻璃光澤與投影固定成面板最終大小，只改 transform / opacity，開合過程不重繪
-  const dk = toR.w + 'x' + toR.h; if (dk !== decoKey) { decoKey = dk; for (const el of [mdeco, mshadow]) { el.style.width = toR.w + 'px'; el.style.height = toR.h + 'px'; } }
-  const fin = clamp((p - .55) / .45);
-  mdeco.style.transform = `translate3d(${(w - toR.w) / 2}px,${h - toR.h}px,0)`; mdeco.style.opacity = fin;
-  mshadow.style.transform = `translate3d(${toR.l}px,${toR.t + md.v}px,0)`; mshadow.style.opacity = fin * (1 - clamp(md.v / 400));
-  scrim.style.opacity = clamp(p) * .3 * (1 - clamp(md.v / 600));
-  scrim.style.pointerEvents = mp.t === 1 ? 'auto' : 'none';
+  if (sheetDirty && !run) { sheetDirty = false; if (mp.t === 1) applySheet(1, md.v); }      // 開著的時候視窗大小變了（measure 之後）
 }
 function openSheet(name, origin, opts = {}) {
   if (!st.ready) return;
   if (['record', 'transfer', 'income', 'card'].includes(name) && !canWrite()) return;
   if (['record', 'transfer', 'income'].includes(name) && !st.pools.length) return toast('先按右上角的「＋」新增一張卡片');
   if (name === 'transfer' && st.pools.length < 2) return toast('至少要有兩張卡片才能劃轉');
+  syncSheet();
   page = name; originEl = origin || plusBtn; darkOrigin = originEl === plusBtn || 'dark' in originEl.dataset;
   document.querySelectorAll('.page').forEach(s => s.classList.toggle('on', s.dataset.page === name));
   $('sheetTitle').textContent = TITLES[name];
   $('dateWrap').style.visibility = ['record', 'transfer', 'income'].includes(name) ? 'visible' : 'hidden';
   setDate(null);
   ({ record: initRecord, transfer: initTransfer, income: initIncome, stats: initStats, menu: initMenu, card: initCard })[name](opts);
-  measure(); md.set(0); mp.to(1, SP(.52, .8));
+  measure(); playSheet(1, SHEET_OPEN);
 }
-function closeSheet(vel = 0) { document.activeElement?.blur?.(); mp.to(0, SP(.46, .93)); md.to(0, SP(.46, .93), vel); if (page === 'card') closeCardSwipe(); }
+function closeSheet(vel = 0) { document.activeElement?.blur?.(); if (mp.t === 0 && !run) return; playSheet(0, SHEET_CLOSE, SHEET_CLOSE, vel || null); if (page === 'card') closeCardSwipe(); }
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => closeSheet());
 scrim.onclick = () => closeSheet();
+/* 抓住頂部往下拖：這一段跟手指走，直接寫樣式 */
 let sd = null;
-$('grabzone').addEventListener('pointerdown', e => { if (e.target.closest('button,label')) return; sd = { y0: e.clientY, tr: tracker() }; sd.tr.push(performance.now(), e.clientY); $('grabzone').setPointerCapture(e.pointerId); });
-$('grabzone').addEventListener('pointermove', e => { if (!sd) return; sd.tr.push(performance.now(), e.clientY); const dy = e.clientY - sd.y0; md.set(dy > 0 ? dy : -rubber(-dy, 40)); });
-$('grabzone').addEventListener('pointerup', e => { if (!sd) return; const dy = e.clientY - sd.y0, v = sd.tr.vel(); sd = null; if (dy > 110 || v > 650) closeSheet(v); else md.to(0, SP(.4, .82), v); });
+$('grabzone').addEventListener('pointerdown', e => {
+  if (e.target.closest('button,label') || mp.t !== 1) return;
+  syncSheet(); dropRun(); mp.v = 1; mp.vel = 0; applySheet(1, md.v);
+  sd = { y0: e.clientY - md.v, tr: tracker() }; sd.tr.push(performance.now(), e.clientY); $('grabzone').setPointerCapture(e.pointerId);
+});
+$('grabzone').addEventListener('pointermove', e => { if (!sd) return; sd.tr.push(performance.now(), e.clientY); const dy = e.clientY - sd.y0; md.v = dy > 0 ? dy : -rubber(-dy, 40); md.vel = 0; applySheet(1, md.v); });
+$('grabzone').addEventListener('pointerup', e => { if (!sd) return; const dy = e.clientY - sd.y0, v = sd.tr.vel(); sd = null; if (dy > 110 || v > 650) closeSheet(v); else playSheet(1, SHEET_OPEN, SP(.4, .82), v); });
+$('grabzone').addEventListener('pointercancel', () => { if (!sd) return; sd = null; playSheet(1, SHEET_OPEN, SP(.4, .82)); });
 
 /* 日期：預設今天，可改成過去的日子補記 */
 let pickedDate = null;
