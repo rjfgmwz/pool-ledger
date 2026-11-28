@@ -19,22 +19,21 @@
 <div class="app" id="app">
   <i id="safeProbe"></i>
   <div class="scroller" id="scroller"><div class="content" id="content">
-    <header class="head" id="head"><h1>額度池<span class="mode" id="modeTag" hidden>本機演示</span></h1><p><span id="monthName"></span>　五池共 <b id="total">¥0.00</b>　本月支出 <b id="spent">0.00</b></p></header>
+    <header class="head" id="head"><h1>額度池<span class="mode" id="modeTag" hidden>本機演示</span></h1><p><span id="monthName"></span>　<span id="poolCount">五</span>池共 <b id="total">¥0.00</b>　本月支出 <b id="spent">0.00</b></p></header>
     <div id="cards"></div>
     <section class="recent panel" id="recent"><h3><span>本月流水</span><button id="seeAll">全部</button></h3><div id="recentList"></div></section>
   </div></div>
   <div class="detail" id="detail">
     <div class="stats3"><div>本月流入<b id="dIn"></b></div><div>本月支出<b id="dOut"></b></div><div>餘額<b id="dBal"></b></div></div>
-    <div class="acts"><button class="primary" id="dRecord">從此池記一筆</button><button id="dMove">劃轉</button></div>
     <div class="panel" id="dList"></div>
   </div>
   <section class="deskpane" id="desk">
     <header class="dk-head">
-      <div class="dk-t"><button class="dk-back" id="dkBack" hidden aria-label="回到總覽">‹</button><div><h2 id="dkTitle"></h2><p id="dkSub"></p></div></div>
+      <div class="dk-t"><button class="dk-back" id="dkBack" hidden aria-label="回到總覽">‹</button><div><h2 id="dkTitle"></h2><p id="dkSub"></p></div><button class="dk-edit" id="dkEdit" hidden>編輯卡片</button></div>
       <div class="dk-acts">
         <button class="dk-btn" data-page="income" title="收入（I）"><svg class="ico" viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19.5h14"/></svg>收入</button>
         <button class="dk-btn" data-page="transfer" title="劃轉（T）"><svg class="ico" viewBox="0 0 24 24"><path d="M5 8h13l-3.5-3.5M19 16H6l3.5 3.5"/></svg>劃轉</button>
-        <button class="dk-btn primary" data-page="record" data-dark title="記一筆（N）"><svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>記一筆</button>
+        <button class="dk-btn primary" data-page="record" data-dark title="記一筆（N）"><svg class="ico" viewBox="0 0 24 24"><path d="M5 12h14"/></svg>記一筆</button>
       </div>
     </header>
     <div class="dk-body" id="dkBody">
@@ -46,12 +45,17 @@
         <div class="dk-col"><h3 class="dk-h3">流水</h3><div id="dkList"></div></div>
       </div>
       <div class="dk-detail" id="dkDetailSlot"></div>
-      <p class="dk-keys">快捷鍵：N 記一筆　I 收入　T 劃轉　記賬時直接打數字，Enter 記下，Esc 關閉</p>
+      <p class="dk-keys">快捷鍵：N 記一筆　I 收入　T 劃轉　⌘Z 撤銷　記賬時直接打數字，Enter 記下，Esc 關閉</p>
     </div>
   </section>
   <div class="edge"></div>
   <div class="glass offline" id="offline">離線中，暫時不能記賬</div>
-  <button class="glass topbtn" id="topBtn" aria-label="選單"><span class="dots">···</span><span class="done">完成</span></button>
+  <button class="glass topbtn addbtn" id="addBtn" aria-label="新增卡片"><svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+  <div class="glass topbtn toolpill" id="toolPill" data-grow="1.06">
+    <button id="undoBtn" class="off" aria-label="撤銷上一步"><svg class="ico" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+    <button id="topBtn" aria-label="設定"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+  </div>
+  <button class="glass topbtn donebtn" id="doneBtn">完成</button>
   <nav class="dock">
     <div class="glass capsule" id="capsule">
       <div class="cap-items" id="capItems">
@@ -61,7 +65,7 @@
       </div>
       <div class="lens" id="blob" aria-hidden="true"><i class="lens-glass"></i><i class="lens-in" id="lensIn"></i><i class="lens-rim"></i></div>
     </div>
-    <button class="glass dark plus" id="plus" aria-label="記一筆"><svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button class="glass dark plus" id="plus" aria-label="記一筆支出"><svg class="ico" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
   </nav>
 
   <div class="scrim" id="scrim"></div>
@@ -70,7 +74,7 @@
     <i class="mbg"></i>
     <i class="tint" id="tint"></i>
     <i class="mdeco" id="mdeco"></i>
-    <span class="mplus" id="mplus"><svg class="ico" viewBox="0 0 24 24" style="width:26px;height:26px;stroke-width:2.2"><path d="M12 5v14M5 12h14"/></svg></span>
+    <span class="mplus" id="mplus"><svg class="ico" viewBox="0 0 24 24" style="width:26px;height:26px;stroke-width:2.2"><path d="M5 12h14"/></svg></span>
     <div class="sheet-in" id="sheetIn">
       <div class="grabzone" id="grabzone"><div class="grab"><i></i></div>
         <div class="sh"><button data-close>取消</button><b id="sheetTitle">記一筆</b><label class="date" id="dateWrap"><span id="dateText">今天</span><input type="date" id="dateInput"></label></div></div>
@@ -99,6 +103,15 @@
         <input class="note" id="incNote" placeholder="備註，例如：十二月生活費" maxlength="40" enterkeyhint="done">
         <div style="height:10px"></div>
         <button class="go" id="incGo" disabled>存入</button>
+      </section>
+
+      <section class="page" data-page="card">
+        <div class="cp-prev" id="cpPrev"><i class="guil"></i><div class="glyph" id="cpPrevG"></div><span class="n" id="cpPrevN"></span><span class="a" id="cpPrevA"></span></div>
+        <input class="note" id="cpName" placeholder="名稱，例如：交通池" maxlength="8" enterkeyhint="done" autocomplete="off" autocapitalize="off">
+        <div class="cp-hint" id="cpHint"></div>
+        <div class="swatches" id="cpColors"></div>
+        <button class="go" id="cpGo" disabled>新增</button>
+        <button class="cp-del" id="cpDel" hidden>刪除這張卡片</button>
       </section>
 
       <section class="page" data-page="stats">

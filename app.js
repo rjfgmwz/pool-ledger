@@ -48,16 +48,29 @@ const tracker = () => ({ s: [], push(t, y) { this.s.push({ t, y }); while (this.
   vel() { const a = this.s[0], b = this.s[this.s.length - 1]; if (!a || !b || b.t <= a.t || performance.now() - b.t > 60) return 0; return (b.y - a.y) / (b.t - a.t) * 1000; } });
 
 /* ======================= 狀態 ======================= */
-const GLYPH = { food: '飯', ai: '智', team: '聚', misc: '雜', save: '存' };
-const GRAD = { food: 'linear-gradient(155deg,#2A6B56,#123E32)', ai: 'linear-gradient(155deg,#34407E,#1B2250)', team: 'linear-gradient(155deg,#923241,#5A1A25)',
-  misc: 'linear-gradient(155deg,#5D6167,#34373C)', save: 'linear-gradient(155deg,#E6D4AC,#B4975F)' };
-const SOLID = { food: '#2A6B56', ai: '#3A4689', team: '#923241', misc: '#5D6167', save: '#B4975F' };
-const st = { pools: [], bal: {}, tags: [], ym: ymOf(new Date()), entries: [], cache: new Map(), ready: false, busy: false, newId: null };
-const NAMES = { food: '吃飯池', ai: 'ai池', team: '團建池', misc: '雜項池', save: '存款池' };   // 池名固定，不依賴資料庫裡存的文字
-const P = id => st.pools.find(p => p.id === id) || { id, name: NAMES[id] || id };
-const pname = id => NAMES[id] || P(id).name;
-const cleanTags = ts => ts.filter(t => !/^[?？\uFFFD]+$/.test(t.name));   // 被編碼弄壞、只剩問號的標籤不顯示
-const pnameHTML = id => esc(pname(id)).replace(/^ai/, '<span class="lt">ai</span>');
+/* 卡片調色盤：資料庫只存鍵名。g 卡面漸層，s 單色（統計條、色塊），light 表示淺色卡、字用深色 */
+const PALETTE = {
+  green: { g: 'linear-gradient(155deg,#2A6B56,#123E32)', s: '#2A6B56' }, indigo: { g: 'linear-gradient(155deg,#34407E,#1B2250)', s: '#3A4689' },
+  wine: { g: 'linear-gradient(155deg,#923241,#5A1A25)', s: '#923241' }, graphite: { g: 'linear-gradient(155deg,#5D6167,#34373C)', s: '#5D6167' },
+  gold: { g: 'linear-gradient(155deg,#E6D4AC,#B4975F)', s: '#B4975F', light: true }, teal: { g: 'linear-gradient(155deg,#2B7483,#0F3F4C)', s: '#2B7483' },
+  rust: { g: 'linear-gradient(155deg,#B4633C,#6E3219)', s: '#B4633C' }, plum: { g: 'linear-gradient(155deg,#6D4580,#3A2148)', s: '#6D4580' },
+  olive: { g: 'linear-gradient(155deg,#6F7238,#3C3F1B)', s: '#6F7238' }, ink: { g: 'linear-gradient(155deg,#3A3A41,#121215)', s: '#2B2B30' },
+};
+/* 預設的五張卡：[名稱, 卡面水印字, 顏色]。名稱與顏色之後可以改，這裡只在資料庫沒給（或壞掉）時當後備 */
+const DEFAULTS = { food: ['吃飯池', '飯', 'green'], ai: ['ai池', '智', 'indigo'], team: ['團建池', '聚', 'wine'], misc: ['雜項池', '雜', 'graphite'], save: ['存款池', '存', 'gold'] };
+/* st.pools 是首頁上的卡；st.all 另外包含已刪除的卡（舊流水還要顯示它的名稱和顏色） */
+const st = { pools: [], all: [], bal: {}, tags: [], ym: ymOf(new Date()), entries: [], cache: new Map(), ready: false, busy: false, newId: null };
+const broken = s => !s || /^[?？�]+$/.test(s);                    // 被編碼弄壞、只剩問號
+const P = id => st.all.find(p => p.id === id) || { id, name: '' };
+const pname = id => { const n = P(id).name; return broken(n) ? DEFAULTS[id]?.[0] || '未命名' : n; };
+const colorKey = id => PALETTE[P(id).color] ? P(id).color : DEFAULTS[id]?.[2] || 'graphite';
+const grad = id => PALETTE[colorKey(id)].g, solid = id => PALETTE[colorKey(id)].s, isLight = id => !!PALETTE[colorKey(id)].light;
+const glyphFor = (id, name) => DEFAULTS[id]?.[0] === name ? DEFAULTS[id][1] : ([...name][0] || '').toUpperCase();   // 改過名的卡用名稱第一個字
+const live = id => st.pools.some(p => p.id === id);
+const cleanTags = ts => ts.filter(t => !broken(t.name));
+const nameHTML = s => esc(s).replace(/(&\w+;)|([A-Za-z0-9]+)/g, (m, ent, lat) => ent || `<span class="lt">${lat}</span>`);   // 英文數字用數字字體
+const pnameHTML = id => nameHTML(pname(id));
+const CN = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'], countCN = n => CN[n] ?? String(n);
 const isCloud = db.mode === 'cloud';
 
 /* ======================= 版面 ======================= */
@@ -72,8 +85,8 @@ function metrics() {
   const pr = $('safeProbe');
   TOP = Math.max(pr.offsetHeight, 14); BOT = Math.max(parseFloat(getComputedStyle(pr).paddingBottom) || 0, 12);
   CARD_TOP = TOP + 92; DETAIL_TOP = TOP + 66;
-  RECENT_TOP = CARD_TOP + Math.max(0, cards.length - 1) * STEP + CARD_H + 18;
-  head.style.top = (TOP + 14) + 'px'; $('topBtn').style.top = (TOP + 14) + 'px'; $('offline').style.top = (TOP + 4) + 'px';
+  RECENT_TOP = cards.length ? CARD_TOP + (cards.length - 1) * STEP + CARD_H + 18 : CARD_TOP;
+  head.style.top = (TOP + 14) + 'px'; for (const id of ['addBtn', 'toolPill', 'doneBtn']) $(id).style.top = (TOP + 14) + 'px'; $('offline').style.top = (TOP + 4) + 'px';
   recent.style.top = RECENT_TOP + 'px';
   if (!isDesk) {
     detail.style.top = (DETAIL_TOP + CARD_H + 14) + 'px';
@@ -83,25 +96,37 @@ function metrics() {
 }
 
 /* ---------- 卡片 ---------- */
-let cards = [];
+let cards = [], poolSig = null;
+const sigOf = ps => ps.map(p => `${p.id}|${p.name}|${p.color}`).join('\n');
+/* 卡片有增刪改時整批重建；原本就在的卡沿用舊位置再彈到新位置，新卡從下面浮上來 */
 function buildCards() {
+  const old = new Map(cards.map(c => [c.p.id, c])), selId = sel?.p.id, firstTime = poolSig === null;
   $('cards').innerHTML = '';
   cards = st.pools.map((p, i) => {
-    const el = document.createElement('div');
-    el.className = `card k-${p.id}`;
-    el.innerHTML = `<i class="guil"></i><i class="sheen"></i><i class="shine"></i><div class="glyph">${GLYPH[p.id] || ''}</div>
+    const el = document.createElement('div'), act = document.createElement('div'), o = old.get(p.id);
+    el.className = 'card' + (isLight(p.id) ? ' light' : ''); el.style.background = grad(p.id);
+    el.innerHTML = `<i class="guil"></i><i class="sheen"></i><i class="shine"></i><div class="glyph">${nameHTML(glyphFor(p.id, pname(p.id)))}</div>
       <div class="row"><span class="n">${pnameHTML(p.id)}<span class="low">偏低</span></span><span class="a"></span></div>
       <div class="foot"><div class="track"><i></i></div><div class="meta"><span class="m1"></span><span class="m2"></span></div></div>`;
-    $('cards').appendChild(el);
+    act.className = 'card-act'; act.innerHTML = '<button data-act="edit">編輯</button><button data-act="del" class="del">刪除</button>';
+    $('cards').append(el, act);
     el.addEventListener('pointerenter', e => { if (isDesk && e.pointerType === 'mouse') { const c = cards.find(x => x.el === el); c && c.hv.to(1); } });
     el.addEventListener('pointerleave', () => { const c = cards.find(x => x.el === el); c && c.hv.to(0); });
-    return { el, p, i, shine: el.querySelector('.shine'), aEl: el.querySelector('.a'), bar: el.querySelector('.track i'), m1: el.querySelector('.m1'), m2: el.querySelector('.m2'),
-      y: new Spring(0), x: new Spring(0, SP(.38, .78), .05), hv: new Spring(0, SP(.3, .8), .002), s: new Spring(1, undefined, .0005), press: new Spring(1, SP(.3, .62), .0002),
-      rx: new Spring(0, SP(.35, .8), .01), ry: new Spring(0, SP(.35, .8), .01), num: new Spring(st.bal[p.id] || 0, SP(.9, 1), .3), shown: null, key: '' };
+    return { el, act, actOn: false, p, i, shine: el.querySelector('.shine'), aEl: el.querySelector('.a'), bar: el.querySelector('.track i'), m1: el.querySelector('.m1'), m2: el.querySelector('.m2'),
+      y: new Spring(o ? o.y.v : 0), x: new Spring(0, SP(.38, .78), .05), sx: new Spring(0, SP(.38, .86), .2), hv: new Spring(0, SP(.3, .8), .002), s: new Spring(1, undefined, .0005), press: new Spring(1, SP(.3, .62), .0002),
+      rx: new Spring(0, SP(.35, .8), .01), ry: new Spring(0, SP(.35, .8), .01), num: new Spring(o ? o.num.v : st.bal[p.id] || 0, SP(.9, 1), .3), shown: null, key: '' };
   });
+  poolSig = sigOf(st.pools); openCard = null;
+  sel = selId ? cards.find(c => c.p.id === selId) || null : null;
+  if (!sel && mode === 'detail') mode = 'stack';
   metrics();
-  cards.forEach((c, i) => c.y.set(CARD_TOP + i * STEP));
-  if (isDesk) layout();
+  cards.forEach((c, i) => {
+    const y = CARD_TOP + i * STEP;
+    if (firstTime) c.y.set(y);
+    else if (old.has(c.p.id)) c.y.to(y, SP(.42, .84));
+    else { c.y.set(y + 90); c.s.set(.9); c.y.to(y, SP(.5, .72)); c.s.to(1, SP(.5, .7)); }
+  });
+  if (isDesk || !firstTime) layout();
 }
 function poolMonth(id) {
   let inn = 0, spent = 0, out = 0;
@@ -127,7 +152,7 @@ let mode = 'stack', sel = null, gen = 0;
 const off = new Spring(0, SP(.35, .9), .05), headO = new Spring(1, SP(.35, 1), .001), recentO = new Spring(1, SP(.4, 1), .001), detailO = new Spring(0, SP(.45, .9), .001);
 function layout() {
   const g = ++gen, later = (ms, f) => setTimeout(() => { if (g === gen) f(); }, ms);
-  $('topBtn').classList.toggle('on', mode === 'detail'); app.classList.toggle('is-detail', mode === 'detail');
+  app.classList.toggle('is-detail', mode === 'detail'); closeCardSwipe();
   if (isDesk) {
     cards.forEach((c, i) => { c.y.to(CARD_TOP + i * STEP, SP(.36, .82)); c.s.to(1, SP(.34, .85)); c.x.to(c === sel ? 22 : 0, SP(.38, .74)); });
     headO.to(1); recentO.to(1); detailO.set(1);
@@ -140,7 +165,8 @@ function layout() {
   } else {
     const s0 = scroller.scrollTop; if (s0) { scroller.scrollTop = 0; off.set(-s0); off.to(0, SP(.35, .9)); }
     sel.y.to(DETAIL_TOP, SP(.35, .8)); sel.s.to(1);
-    cards.filter(c => c !== sel).forEach((c, k) => later(12 + k * 14, () => { c.y.to(H() - 150 - BOT + k * 10, SP(.4, .86)); c.s.to(.93 + k * .014, SP(.36, .9)); }));
+    const rest = cards.filter(c => c !== sel), m = Math.max(1, rest.length - 1), dy = Math.min(10, 40 / m), ds = Math.min(.014, .056 / m);   // 卡再多，收在底下那一疊也只佔這麼高
+    rest.forEach((c, k) => later(12 + k * 14, () => { c.y.to(H() - 150 - BOT + k * dy, SP(.4, .86)); c.s.to(.93 + k * ds, SP(.36, .9)); }));
     headO.to(0, SP(.18, 1)); recentO.to(0, SP(.22, 1)); later(55, () => detailO.to(1, SP(.36, .88)));
   }
   kick();
@@ -153,8 +179,14 @@ function render() {
   const over = mode === 'stack' ? Math.max(0, -scroller.scrollTop) : 0;
   for (const c of cards) {
     const y = c.y.v + over * c.i * .24 - c.hv.v * (c.i < cards.length - 1 ? 10 : 4), s = c.s.v * c.press.v;
-    c.el.style.transform = `perspective(1100px) translate3d(${c.x.v}px,${y}px,0) rotateX(${c.rx.v}deg) rotateY(${c.ry.v}deg) scale(${s})`;
-    c.el.style.zIndex = c.i + 1;
+    c.el.style.transform = `perspective(1100px) translate3d(${c.x.v + c.sx.v}px,${y}px,0) rotateX(${c.rx.v}deg) rotateY(${c.ry.v}deg) scale(${s})`;
+    c.el.style.zIndex = c.i * 2 + 2;
+    const open = -c.sx.v - 8;                                          // 左滑露出的按鈕：墊在這張卡底下、上一張卡上面
+    if (open > 0) {
+      if (!c.actOn) { c.actOn = true; c.act.style.visibility = 'visible'; c.act.style.zIndex = c.i * 2 + 1; c.act.style.height = ((c.i < cards.length - 1 ? STEP : CARD_H) - 10) + 'px'; }
+      c.act.style.transform = `translate3d(0,${y + 5}px,0)`; c.act.style.width = open + 'px'; c.act.style.opacity = clamp(open / 30);
+      c.act.classList.toggle('full', -c.sx.v > (c.w || 9999) * .62);
+    } else if (c.actOn) { c.actOn = false; c.act.style.visibility = 'hidden'; c.act.style.opacity = 0; }
     c.shine.style.opacity = clamp((1 - c.press.v) / .03) * .9;
     paintCard(c);
   }
@@ -167,7 +199,7 @@ function render() {
   }
   const mv = !!(g && g.moved) || scrolling || cards.some(c => springs.has(c.y));
   if (mv !== movingNow) { movingNow = mv; clearTimeout(mvT); if (mv) capsule.classList.add('moving'); else mvT = setTimeout(() => capsule.classList.remove('moving'), 160); }
-  renderDock(); renderMorph(); renderToast(); renderRows(); renderKeys();
+  renderDock(); renderMorph(); renderToast(); renderRows(); renderKeys(); renderPress();
 }
 
 /* ======================= 滾動（原生）與卡片手勢 ======================= */
@@ -175,10 +207,11 @@ let scrolling = false, scrollT;
 scroller.addEventListener('scroll', () => { scrolling = true; clearTimeout(scrollT); scrollT = setTimeout(() => { scrolling = false; kick(); }, 140); kick(); }, { passive: true });
 let g = null;
 content.addEventListener('pointerdown', e => {
-  if (mp.t > 0) return;
+  if (mp.t > 0 || e.target.closest('.card-act') || e.button > 0) return;
   const el = e.target.closest('.card'), c = el ? cards.find(x => x.el === el) : null;
   if (!c) return;
-  g = { y0: e.clientY, x0: e.clientX, tr: tracker(), moved: false, card: c, cy0: c.y.v, wasScrolling: scrolling };
+  g = { y0: e.clientY, x0: e.clientX, tr: tracker(), moved: false, card: c, cy0: c.y.v, wasScrolling: scrolling,
+    swipe: false, sx0: c.sx.v, wasOpen: openCard === c, noTap: performance.now() - cardClosedAt < 60 };
   g.tr.push(performance.now(), e.clientY);
   if (!scrolling) {
     const r = el.getBoundingClientRect(), rx = (e.clientX - r.left) / r.width, ry = (e.clientY - r.top) / r.height;
@@ -191,14 +224,34 @@ content.addEventListener('pointerdown', e => {
 content.addEventListener('pointermove', e => {
   if (!g) return;
   let dy = e.clientY - g.y0; const dx = e.clientX - g.x0; g.tr.push(performance.now(), e.clientY);
-  if (!g.moved && Math.hypot(dx, dy) > 7) { g.moved = true; g.y0 = e.clientY; dy = 0; g.card.press.to(1); g.card.rx.to(0); g.card.ry.to(0); }
+  if (!g.moved && Math.hypot(dx, dy) > 7) {
+    g.moved = true; g.card.press.to(1); g.card.rx.to(0); g.card.ry.to(0);
+    if ((isDesk || mode === 'stack') && !g.wasScrolling && Math.abs(dx) > Math.abs(dy) * 1.2) {          // 橫著滑：左滑露出編輯／刪除
+      g.swipe = true; g.x0 = e.clientX; g.xt = tracker(); g.card.w = g.card.el.offsetWidth; try { content.setPointerCapture(e.pointerId); } catch {}
+    } else { g.y0 = e.clientY; dy = 0; }
+  }
+  if (g.swipe) {
+    const c = g.card, w = c.w; let x = g.sx0 + (e.clientX - g.x0);
+    x = x > 0 ? rubber(x, 40) : x < -w ? -w - rubber(-w - x, 30) : x;
+    const wasFull = -c.sx.v > w * .62; c.sx.set(x); g.xt.push(performance.now(), e.clientX);
+    if (!wasFull && -x > w * .62) navigator.vibrate?.(8);
+    return;
+  }
   if (g.moved && !isDesk && mode === 'detail' && g.card === sel) sel.y.set(g.cy0 + (dy > 0 ? dy * .85 : -rubber(-dy, 50)));
 });
 function endG(e, cancel) {
   if (!g) return; const d = g; g = null;
   d.card.press.to(1, SP(.4, .55)); d.card.rx.to(0); d.card.ry.to(0);
+  if (d.swipe) {
+    const c = d.card, x = c.sx.v, vel = cancel ? 0 : d.xt.vel();
+    if (!cancel && (-x > c.w * .62 || (vel < -1400 && -x > CARD_ACT_W))) { c.sx.to(-CARD_ACT_W, SP(.38, .8)); openCard = c; deleteCard(c); }   // 一滑到底：直接問要不要刪
+    else if ((-x > CARD_ACT_W / 2 && vel < 500) || vel < -350) { c.sx.to(-CARD_ACT_W, SP(.38, .8), vel); openCard = c; }
+    else { c.sx.to(0, SP(.36, .86), vel); if (openCard === c) openCard = null; }
+    return;
+  }
   if (!d.moved && !cancel) {
-    if (d.wasScrolling) return kick();
+    if (d.wasScrolling || d.noTap) return kick();
+    if (d.wasOpen) return closeCardSwipe();
     if (isDesk) { sel = sel === d.card ? null : d.card; if (sel) fillDetail(); layout(); return; }
     if (mode === 'stack') openDetail(d.card); else { mode = 'stack'; layout(); }
     return;
@@ -212,23 +265,54 @@ content.addEventListener('pointerup', e => endG(e));
 content.addEventListener('pointercancel', e => endG(e, true));
 function openDetail(c) { mode = 'detail'; sel = c; fillDetail(); layout(); }
 
+/* ---------- 卡片左滑：編輯／刪除 ---------- */
+const CARD_ACT_W = 164;                                // 停住時卡片讓出的寬度
+let openCard = null, cardClosedAt = 0;
+function closeCardSwipe() { if (openCard) { openCard.sx.to(0, SP(.36, .9)); openCard = null; } }
+document.addEventListener('pointerdown', e => {       // 點別的地方：只收起，這一下不算點擊
+  if (!openCard || e.target.closest('.card-act') || e.target.closest('.card') === openCard.el) return;
+  closeCardSwipe(); cardClosedAt = performance.now();
+}, true);
+$('cards').addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'), c = b && cards.find(x => x.act === b.parentElement); if (!c) return;
+  if (b.dataset.act === 'del') deleteCard(c); else openSheet('card', b, { id: c.p.id });
+});
+/* 刪除卡片：有餘額的不能刪（錢要先劃轉走）；確認後才刪。刪掉的卡只是不再顯示，舊流水還在 */
+async function deleteCard(c) {
+  const id = c.p.id, name = esc(pname(id)), b = st.bal[id] || 0;
+  if (!canWrite()) return closeCardSwipe();
+  if (b !== 0) {
+    const can = st.pools.length > 1, go = await ask(`「${name}」裡還有錢`, `餘額 ¥${yuan(b)}。<br>先把錢劃轉到別的卡片，餘額歸零後才能刪除。`, can ? '去劃轉' : '知道了', false, '關閉');
+    closeCardSwipe(); if (go && can) openSheet('transfer', isDesk ? document.querySelector('#desk [data-page=transfer]') : capBtns[1], { from: id });
+    return;
+  }
+  if (!(await ask(`刪除「${name}」？`, '這張卡片會從首頁移除。<br>它以前的流水仍然保留在統計和歷史裡。', '刪除', true))) return closeCardSwipe();
+  if (st.busy) return; st.busy = true;
+  try {
+    await db.removePool(id); pushUndo({ t: 'delPool', id, label: `刪除卡片「${pname(id)}」` });
+    c.sx.to(-(c.el.offsetWidth + 60), SP(.32, 1)); await new Promise(r => setTimeout(r, 170));
+    await refresh(); toast(`已刪除「${pname(id)}」`);
+  } catch (err) { closeCardSwipe(); toast(errText(err)); refresh().catch(() => {}); }
+  finally { st.busy = false; }
+}
+
 /* ======================= 流水列表 ======================= */
 function entryView(e, pov) {
   const L = e.lines;
   if (e.kind === 'expense') {
     const l = L[0];
-    return { sw: GRAD[l.pool_id], title: e.note || e.tag || '支出', sub: [pname(l.pool_id), e.tag && e.note ? e.tag : ''].filter(Boolean).join('　'), amt: `−${yuan(-l.amount)}`, cls: '' };
+    return { sw: grad(l.pool_id), title: e.note || e.tag || '支出', sub: [pname(l.pool_id), e.tag && e.note ? e.tag : ''].filter(Boolean).join('　'), amt: `−${yuan(-l.amount)}`, cls: '' };
   }
   if (e.kind === 'income') {
     const total = L.reduce((s, l) => s + l.amount, 0), mine = pov ? L.find(l => l.pool_id === pov) : null;
     const sub = L.length === 1 ? pname(L[0].pool_id) : `拆入 ${L.length} 個池`;
-    return { sw: L.length === 1 ? GRAD[L[0].pool_id] : 'conic-gradient(from 200deg,#2A6B56,#34407E,#923241,#5D6167,#B4975F,#2A6B56)', title: e.note || '收入', sub,
+    return { sw: L.length === 1 ? grad(L[0].pool_id) : `conic-gradient(from 200deg,${[...L, L[0]].map(l => solid(l.pool_id)).join(',')})`, title: e.note || '收入', sub,
       amt: `+${yuan(mine ? mine.amount : total)}`, cls: 'in' };
   }
   const from = L.find(l => l.amount < 0), to = L.find(l => l.amount > 0);
   let amt = yuan(to.amount), cls = 'mv';
   if (pov === from.pool_id) { amt = `−${yuan(to.amount)}`; cls = ''; } else if (pov === to.pool_id) { amt = `+${yuan(to.amount)}`; cls = 'in'; }
-  return { sw: `linear-gradient(90deg,${SOLID[from.pool_id]} 50%,${SOLID[to.pool_id]} 50%)`, title: e.note || '劃轉', sub: `${pname(from.pool_id)} → ${pname(to.pool_id)}`, amt, cls };
+  return { sw: `linear-gradient(90deg,${solid(from.pool_id)} 50%,${solid(to.pool_id)} 50%)`, title: e.note || '劃轉', sub: `${pname(from.pool_id)} → ${pname(to.pool_id)}`, amt, cls };
 }
 function txHTML(e, pov, showDate = true) {
   const v = entryView(e, pov);
@@ -236,8 +320,10 @@ function txHTML(e, pov, showDate = true) {
 }
 function fillRecent() {
   const list = st.entries.slice(0, 8);
+  const n = st.pools.length;
   $('recentList').innerHTML = list.length ? list.map(e => txHTML(e)).join('') :
-    `<div class="empty">${Object.values(st.bal).some(Boolean) ? '這個月還沒有流水。' : '五個池都還是空的。<br>先記一筆收入，把錢分進池子。'}<button data-open="income">記一筆收入</button></div>`;
+    !n ? '<div class="empty">還沒有卡片。<br>按右上角的「＋」新增第一張。</div>' :
+    `<div class="empty">${Object.values(st.bal).some(Boolean) ? '這個月還沒有流水。' : (n > 1 ? `${countCN(n)}個池都還是空的。` : '這個池還是空的。') + '<br>先記一筆收入，把錢分進池子。'}<button data-open="income">記一筆收入</button></div>`;
   $('seeAll').hidden = st.entries.length <= 8;
   metrics();
 }
@@ -247,12 +333,11 @@ function fillDetail() {
   $('dIn').textContent = yuan(m.inn); $('dOut').textContent = yuan(m.spent); $('dBal').textContent = yuan(m.bal);
   const list = st.entries.filter(e => e.lines.some(l => l.pool_id === id));
   $('dList').innerHTML = '<h3><span>本月流水</span></h3>' + (list.length ? list.map(e => txHTML(e, id)).join('') : '<div class="empty">這個月還沒有動過這個池。</div>');
-  $('dRecord').textContent = id === 'save' ? '從存款池花錢' : '從此池記一筆';
 }
 function totals() {
   const t = Object.values(st.bal).reduce((a, b) => a + b, 0);
   const sp = st.entries.filter(e => e.kind === 'expense').reduce((s, e) => s - e.lines[0].amount, 0);
-  $('total').textContent = '¥' + yuan(t); $('spent').textContent = yuan(sp); $('monthName').textContent = monthName(st.ym);
+  $('poolCount').textContent = countCN(st.pools.length); $('total').textContent = '¥' + yuan(t); $('spent').textContent = yuan(sp); $('monthName').textContent = monthName(st.ym);
 }
 document.addEventListener('click', e => {
   if (performance.now() - swipeEnd < 350) return;                       // 剛滑完，這次點擊不算
@@ -321,7 +406,7 @@ async function swipeDelete(el) {
   r.x.to(-el.clientWidth, SP(.3, 1));
   el.style.height = h + 'px'; el.offsetHeight; el.classList.add('gone'); el.style.height = '0px';
   try {
-    await db.remove(id);
+    await removeEntry(id);
     toast('已刪除'); await refresh(); if (page === 'stats' && mp.t === 1) drawStats();
   } catch (err) {
     el.classList.remove('gone'); el.style.height = '';
@@ -333,9 +418,9 @@ async function swipeDelete(el) {
 /* ======================= 底欄：液態玻璃透鏡 =======================
    按住底欄時浮起一塊比底欄大一圈的透鏡，跟著手指走。透鏡裡是底欄內容的一張圖（drawLensImage 用 canvas 照著真實位置畫的）：
    以透鏡中心放大，再過一道位移濾鏡（邊緣折射＋色散，見 buildLens）。真實內容在透鏡底下挖洞，不會疊影。 */
-const capsule = $('capsule'), capItems = $('capItems'), blob = $('blob'), lensIn = $('lensIn'), plusBtn = $('plus'), topBtn = $('topBtn');
+const capsule = $('capsule'), capItems = $('capItems'), blob = $('blob'), lensIn = $('lensIn'), plusBtn = $('plus'), topBtn = $('topBtn'), addBtn = $('addBtn'), undoBtn = $('undoBtn');
 const bx = new Spring(0, SP(.3, .78), .1), bo = new Spring(0, SP(.16, 1), .002), ls = new Spring(.62, SP(.36, .58), .0005),
-  capS = new Spring(1, SP(.32, .6), .0003), plusS = new Spring(1, SP(.32, .55), .0003), topS = new Spring(1, SP(.32, .55), .0003);
+  capS = new Spring(1, SP(.32, .6), .0003), plusS = new Spring(1, SP(.32, .55), .0003);
 const capBtns = [...capItems.querySelectorAll('button')];
 const LENS = { w: 110, h: 82, e: 40, pad: 4, mag: 1.14, capW: 0, capH: 64 };   // e：濾鏡左右多取的寬度
 function sizeLens() {
@@ -404,22 +489,47 @@ function renderDock() {
     capItems.style.clipPath = capItems.style.webkitClipPath = holePath(bx.v - pad, capH / 2 - pad, w * sx - 1, h * sy - 1);
   }
   capsule.style.transform = `scale(${capS.v})`;
-  topBtn.style.transform = topS.v === 1 ? '' : `scale(${topS.v})`;
 }
 /* 玻璃按鈕：按住就變大，放開彈回 */
 plusBtn.addEventListener('pointerdown', () => plusS.to(1.16, SP(.28, .55)));
 plusBtn.addEventListener('pointerleave', () => plusS.to(1));
 plusBtn.addEventListener('pointercancel', () => plusS.to(1));
 plusBtn.addEventListener('click', () => { plusS.to(1, SP(.4, .6)); openSheet('record', plusBtn, { pool: selectedPool() }); });
-topBtn.addEventListener('pointerdown', () => topS.to(1.14, SP(.28, .55)));
-for (const t of ['pointerup', 'pointerleave', 'pointercancel']) topBtn.addEventListener(t, () => topS.to(1, SP(.4, .55)));
+addBtn.addEventListener('click', () => openSheet('card', addBtn));
+
+/* ---------- 所有按鈕：按住就變大，放開彈回 ----------
+   底欄、記賬圓鈕、數字鍵各有自己的彈簧；其餘按鈕統一走這裡：彈簧寫 CSS 的 scale 屬性（和各自的 transform 互不干擾）。
+   放大的幅度大約是四周各長 4～5px：小按鈕比例大、長按鈕比例小；data-grow 可以指定。 */
+const PRESS_SEL = '.addbtn,.donebtn,.toolpill button,.go,.chip,.tags span,.swatches button,.dlg .btns button,.card-act button,.monthbar button,.dk-month button,.dk-btn,.dk-back,.dk-edit,.empty button,.cp-del,.sh [data-close],.sh .date,#seeAll,.tagman span button';
+const presses = new Map(); let pressed = [];
+function pressOn(el) {
+  let s = presses.get(el);
+  if (!s) { const r = el.getBoundingClientRect(); s = new Spring(1, SP(.26, .58), .0004); s.f = Number(el.dataset.grow) || clamp(1 + 9 / Math.max(r.width, r.height, 1), 1.03, 1.14); presses.set(el, s); }
+  s.n = (s.n || 0) + 1; s.t0 = performance.now(); s.to(s.f, SP(.26, .58)); pressed.push(el);
+}
+function pressOff(el) {
+  const s = presses.get(el); if (!s) return; const n = s.n;
+  setTimeout(() => { if (s.n === n) s.to(1, SP(.42, .5)); }, Math.max(0, 90 - (performance.now() - s.t0)));   // 點得再快也看得到一下
+}
+document.addEventListener('pointerdown', e => {
+  if (e.button > 0) return; const el = e.target.closest?.(PRESS_SEL); if (!el || el.disabled) return;
+  pressOn(el); const pill = el.closest('.toolpill'); if (pill) pressOn(pill);                    // 膠囊裡的按鈕：圖示和整個膠囊一起變大
+}, true);
+for (const t of ['pointerup', 'pointercancel']) document.addEventListener(t, () => { for (const el of pressed) pressOff(el); pressed = []; }, true);
+function renderPress() {
+  for (const [el, s] of presses) {
+    if (!el.isConnected) { presses.delete(el); continue; }
+    el.style.scale = s.v === 1 ? '' : s.v.toFixed(4);
+    if (s.v === 1 && s.t === 1) presses.delete(el);
+  }
+}
 
 /* ======================= 變形面板 ======================= */
 const morph = $('morph'), sheetIn = $('sheetIn'), tint = $('tint'), mplus = $('mplus'), scrim = $('scrim'), mdeco = $('mdeco'), mshadow = $('mshadow');
 let decoKey = '';
 const mp = new Spring(0, SP(.5, .84), .0005), md = new Spring(0, SP(.45, .9), .1);
 let sheetH = 600, fromR = { l: 0, t: 0, w: 64, h: 64, r: 32 }, originEl = null, darkOrigin = true, page = null;
-const TITLES = { record: '記一筆', transfer: '劃轉', income: '收入', stats: '統計', menu: '設定' };
+const TITLES = { record: '記一筆', transfer: '劃轉', income: '收入', stats: '統計', menu: '設定', card: '新增卡片' };
 const sheetW = () => isDesk ? Math.min(460, W() - 48) : W() - 16;
 function measure() {
   sheetIn.style.width = sheetW() + 'px';
@@ -456,16 +566,18 @@ function renderMorph() {
 }
 function openSheet(name, origin, opts = {}) {
   if (!st.ready) return;
-  if (['record', 'transfer', 'income'].includes(name) && !canWrite()) return;
+  if (['record', 'transfer', 'income', 'card'].includes(name) && !canWrite()) return;
+  if (['record', 'transfer', 'income'].includes(name) && !st.pools.length) return toast('先按右上角的「＋」新增一張卡片');
+  if (name === 'transfer' && st.pools.length < 2) return toast('至少要有兩張卡片才能劃轉');
   page = name; originEl = origin || plusBtn; darkOrigin = originEl === plusBtn || 'dark' in originEl.dataset;
   document.querySelectorAll('.page').forEach(s => s.classList.toggle('on', s.dataset.page === name));
   $('sheetTitle').textContent = TITLES[name];
   $('dateWrap').style.visibility = ['record', 'transfer', 'income'].includes(name) ? 'visible' : 'hidden';
   setDate(null);
-  ({ record: initRecord, transfer: initTransfer, income: initIncome, stats: initStats, menu: initMenu })[name](opts);
+  ({ record: initRecord, transfer: initTransfer, income: initIncome, stats: initStats, menu: initMenu, card: initCard })[name](opts);
   measure(); md.set(0); mp.to(1, SP(.52, .8));
 }
-function closeSheet(vel = 0) { document.activeElement?.blur?.(); mp.to(0, SP(.46, .93)); md.to(0, SP(.46, .93), vel); }
+function closeSheet(vel = 0) { document.activeElement?.blur?.(); mp.to(0, SP(.46, .93)); md.to(0, SP(.46, .93), vel); if (page === 'card') closeCardSwipe(); }
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => closeSheet());
 scrim.onclick = () => closeSheet();
 let sd = null;
@@ -499,15 +611,15 @@ function pressKey(name, key) {
   else { if (/\.\d\d$/.test(a) || a.replace('.', '').length >= 7) return shake(kp.amtEl); a = (a === '0' ? '' : a) + key; }
   kp.value = a; kp.onChange(true);
 }
-/* 按鍵回饋：手指一碰到就記數並開始縮（不等放開後的 click），縮放用彈簧寫 transform */
+/* 按鍵回饋：手指一碰到就記數並開始變大（不等放開後的 click），縮放用彈簧寫 transform */
 const keySprings = new Map(), bumps = new Map();
 function keyDown(b) {
-  let s = keySprings.get(b); if (!s) { s = new Spring(1, SP(.14, .9), .0005); s.n = 0; keySprings.set(b, s); }
-  s.n++; s.t0 = performance.now(); b.classList.add('dn'); s.to(.9, SP(.14, .9));
+  let s = keySprings.get(b); if (!s) { s = new Spring(1, SP(.18, .6), .0005); s.n = 0; keySprings.set(b, s); }
+  s.n++; s.t0 = performance.now(); b.classList.add('dn'); s.to(1.08, SP(.18, .6));
 }
 function keyUp(b) {
   const s = keySprings.get(b); if (!s) return; const n = s.n;
-  setTimeout(() => { if (s.n !== n) return; b.classList.remove('dn'); s.to(1, SP(.34, .5)); }, Math.max(0, 70 - (performance.now() - s.t0)));   // 點得再快也看得到一下
+  setTimeout(() => { if (s.n !== n) return; b.classList.remove('dn'); s.to(1, SP(.36, .5)); }, Math.max(0, 80 - (performance.now() - s.t0)));   // 點得再快也看得到一下
 }
 function renderKeys() {
   for (const [b, s] of keySprings) { b.style.transform = s.v === 1 ? '' : `scale(${s.v})`; if (s.v === 1 && s.t === 1) keySprings.delete(b); }
@@ -528,12 +640,12 @@ document.querySelectorAll('[data-keys]').forEach(k => {
 });
 function shake(el) { el?.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-9px)' }, { transform: 'translateX(7px)' }, { transform: 'translateX(-4px)' }, { transform: 'translateX(2px)' }, { transform: 'translateX(0)' }], { duration: 380, easing: 'ease-out' }); }
 function bump(el) { let s = bumps.get(el); if (!s) { s = new Spring(1, SP(.3, .5), .0005); bumps.set(el, s); } s.v = 1.05; s.vel = 0; s.to(1, SP(.3, .5)); }
-const chipHTML = (p, extra = '') => `<button class="chip ${extra}" data-p="${p.id}" style="background:${GRAD[p.id]};${p.id === 'save' ? 'color:#2B2315' : ''}"><span>${pnameHTML(p.id)}</span><small>${yuan(st.bal[p.id] || 0)}</small></button>`;
+const chipHTML = (p, extra = '') => `<button class="chip ${extra}" data-p="${p.id}" style="background:${grad(p.id)};${isLight(p.id) ? 'color:#2B2315' : ''}"><span>${pnameHTML(p.id)}</span><small>${yuan(st.bal[p.id] || 0)}</small></button>`;
 
 /* ---------- 記一筆 ---------- */
 const rec = { pool: 'food', tag: '' };
 function initRecord(o) {
-  rec.pool = o.pool || rec.pool || 'food'; rec.tag = ''; $('recNote').value = '';
+  rec.pool = [o.pool, rec.pool].find(live) || st.pools[0].id; rec.tag = ''; $('recNote').value = '';
   keypads.rec.value = ''; keypads.rec.amtEl = $('recAmt'); keypads.rec.onChange = drawRecAmt;
   drawRecord();
   requestAnimationFrame(() => $('recChips').querySelector('.on')?.scrollIntoView({ inline: 'nearest', block: 'nearest' }));
@@ -567,13 +679,13 @@ $('recTags').addEventListener('click', e => {
 });
 $('recGo').onclick = () => {
   const v = toCents(keypads.rec.value); const p = rec.pool;
-  save(() => db.post('expense', [{ pool: p, amount: -v }], $('recNote').value.trim(), rec.tag, entryTime()), `已記下　${pname(p)} −${yuan(v)}`);
+  save(() => db.post('expense', [{ pool: p, amount: -v }], $('recNote').value.trim(), rec.tag, entryTime()), `已記下　${pname(p)} −${yuan(v)}`, `記一筆：${pname(p)} −${yuan(v)}`);
 };
 
 /* ---------- 劃轉 ---------- */
 const tr = { from: 'food', to: 'team' };
 function initTransfer(o) {
-  tr.from = o.from || selectedPool() || tr.from; if (tr.to === tr.from) tr.to = st.pools.find(p => p.id !== tr.from).id;
+  tr.from = [o.from, selectedPool(), tr.from].find(live) || st.pools[0].id; if (!live(tr.to) || tr.to === tr.from) tr.to = st.pools.find(p => p.id !== tr.from).id;
   $('trNote').value = ''; keypads.tr.value = ''; keypads.tr.amtEl = $('trAmt'); keypads.tr.onChange = drawTrAmt; drawTransfer();
 }
 function drawTrAmt(pressed) {
@@ -594,12 +706,12 @@ $('trTo').addEventListener('click', e => { const c = e.target.closest('.chip'); 
 $('trGo').onclick = async () => {
   const v = toCents(keypads.tr.value), f = tr.from, t = tr.to;
   if (f === 'save' && !(await ask('從存款池取錢', `確定要從存款池轉出 ¥${yuan(v)} 到${pname(t)}嗎？`, '轉出'))) return;
-  save(() => db.post('transfer', [{ pool: f, amount: -v }, { pool: t, amount: v }], $('trNote').value.trim(), '', entryTime()), `已劃轉　${pname(f)} → ${pname(t)} ${yuan(v)}`);
+  save(() => db.post('transfer', [{ pool: f, amount: -v }, { pool: t, amount: v }], $('trNote').value.trim(), '', entryTime()), `已劃轉　${pname(f)} → ${pname(t)} ${yuan(v)}`, `劃轉：${pname(f)} → ${pname(t)} ${yuan(v)}`);
 };
 
 /* ---------- 收入（可拆到多個池） ---------- */
 function initIncome() {
-  $('incRows').innerHTML = st.pools.map(p => `<label class="inc-row"><i style="background:${GRAD[p.id]}"></i><span class="nm">${pnameHTML(p.id)}</span><small>現有 ${yuan(st.bal[p.id] || 0)}</small>
+  $('incRows').innerHTML = st.pools.map(p => `<label class="inc-row"><i style="background:${grad(p.id)}"></i><span class="nm">${pnameHTML(p.id)}</span><small>現有 ${yuan(st.bal[p.id] || 0)}</small>
     <input inputmode="decimal" placeholder="0" data-p="${p.id}" enterkeyhint="next" autocomplete="off"></label>`).join('');
   $('incNote').value = ''; drawIncome();
 }
@@ -625,8 +737,50 @@ $('incRows').addEventListener('keydown', e => {
 });
 $('incGo').onclick = () => {
   const { lines } = incLines(), sum = lines.reduce((s, l) => s + l.amount, 0);
-  save(() => db.post('income', lines, $('incNote').value.trim(), '', entryTime()), `已存入 ¥${yuan(sum)}${lines.length > 1 ? `，分到 ${lines.length} 個池` : `　${pname(lines[0].pool)}`}`);
+  save(() => db.post('income', lines, $('incNote').value.trim(), '', entryTime()), `已存入 ¥${yuan(sum)}${lines.length > 1 ? `，分到 ${lines.length} 個池` : `　${pname(lines[0].pool)}`}`, `收入：¥${yuan(sum)}${lines.length > 1 ? `（分到 ${lines.length} 個池）` : `　${pname(lines[0].pool)}`}`);
 };
+
+/* ---------- 新增／編輯卡片（右上角「＋」新增；卡片左滑按「編輯」修改） ---------- */
+const cp = { id: null, color: 'green' };
+function initCard(o) {
+  cp.id = o.id && live(o.id) ? o.id : null;
+  $('sheetTitle').textContent = cp.id ? '編輯卡片' : '新增卡片';
+  $('cpName').value = cp.id ? pname(cp.id) : '';
+  const used = new Set(st.pools.map(p => colorKey(p.id)));
+  cp.color = cp.id ? colorKey(cp.id) : Object.keys(PALETTE).find(k => !used.has(k)) || 'graphite';       // 新卡先挑一個還沒用過的顏色
+  $('cpColors').innerHTML = Object.entries(PALETTE).map(([k, v]) => `<button data-c="${k}" style="background:${v.g}" aria-label="顏色"></button>`).join('');
+  $('cpGo').textContent = cp.id ? '儲存' : '新增'; $('cpDel').hidden = !cp.id;
+  drawCard();
+  if (isDesk) setTimeout(() => $('cpName').focus(), 60);
+}
+function drawCard() {
+  const name = $('cpName').value.trim(), col = PALETTE[cp.color], pv = $('cpPrev');
+  pv.style.background = col.g; pv.classList.toggle('light', !!col.light);
+  $('cpPrevN').innerHTML = name ? nameHTML(name) : '<span style="opacity:.5">卡片名稱</span>';
+  $('cpPrevG').innerHTML = nameHTML(glyphFor(cp.id, name)); $('cpPrevA').innerHTML = splitY(cp.id ? st.bal[cp.id] || 0 : 0);
+  $('cpColors').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.c === cp.color));
+  const dup = !!name && st.pools.some(p => p.id !== cp.id && pname(p.id) === name);
+  $('cpHint').textContent = dup ? '已經有一張同名的卡片' : !cp.id && st.pools.length >= 12 ? '最多 12 張卡片' : '';
+  $('cpGo').disabled = !name || dup || st.busy || (!cp.id && st.pools.length >= 12);
+}
+$('cpName').addEventListener('input', drawCard);
+$('cpName').addEventListener('keydown', e => { if (e.key !== 'Enter' || e.isComposing) return; e.preventDefault(); if ($('cpGo').disabled) e.target.blur(); else $('cpGo').click(); });
+$('cpColors').addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (!b) return; cp.color = b.dataset.c; drawCard(); });
+$('cpGo').onclick = async () => {
+  const name = $('cpName').value.trim(), id = cp.id, color = cp.color;
+  if (st.busy || !name || !canWrite()) return; st.busy = true; drawCard();
+  try {
+    const was = id ? { name: pname(id), color: colorKey(id) } : null;
+    const nid = id ? (await db.updatePool(id, name, color), null) : await db.addPool(name, color);
+    if (nid) pushUndo({ t: 'addPool', id: nid, label: `新增卡片「${name}」` });
+    else if (was.name !== name || was.color !== color) pushUndo({ t: 'editPool', id, name: was.name, color: was.color, label: `編輯卡片「${was.name}」` });
+    closeSheet(); await refresh(); toast(id ? '已儲存' : `已新增「${name}」`);
+    const i = cards.findIndex(c => c.p.id === nid);                                               // 新卡在最下面，滾過去讓它露出來
+    if (i >= 0 && !isDesk) scroller.scrollTo({ top: Math.max(0, CARD_TOP + i * STEP + CARD_H + 120 + BOT - H()), behavior: 'smooth' });
+  } catch (e) { toast(errText(e)); }
+  finally { st.busy = false; drawCard(); }
+};
+$('cpDel').onclick = () => { const c = cards.find(x => x.p.id === cp.id); if (!c) return; closeSheet(); deleteCard(c); };
 
 /* ---------- 統計與歷史流水（手機面板與電腦右欄共用） ---------- */
 async function monthEntries(ym) {
@@ -641,21 +795,26 @@ function listHTML(cur) {
   return html + '</div>';
 }
 function summaryHTML(ui, cur, prev) {
-  const spend = list => { const m = Object.fromEntries(st.pools.map(p => [p.id, 0])); for (const e of list) if (e.kind === 'expense') m[e.lines[0].pool_id] -= e.lines[0].amount; return m; };
+  const spend = list => { const m = {}; for (const e of list) if (e.kind === 'expense') { const k = e.lines[0].pool_id; m[k] = (m[k] || 0) - e.lines[0].amount; } return m; };
   const inc = list => list.filter(e => e.kind === 'income').reduce((s, e) => s + e.lines.reduce((a, l) => a + l.amount, 0), 0);
   const a = spend(cur), b = spend(prev), ta = Object.values(a).reduce((x, y) => x + y, 0), tb = Object.values(b).reduce((x, y) => x + y, 0);
   const diff = tb ? Math.round((ta - tb) / tb * 100) : null;
   const max = Math.max(1, ...Object.values(a), ...Object.values(b));
   let html = `<div class="sumrow"><div>本月支出<b>${yuan0(ta)}</b><em class="${diff > 0 ? 'up' : 'down'}">${diff == null ? '上月沒有支出' : diff === 0 ? '與上月持平' : `比上月${diff > 0 ? '多' : '少'} ${Math.abs(diff)}%`}</em></div>
-    <div>本月收入<b>${yuan0(inc(cur))}</b><em>上月 ${yuan0(inc(prev))}</em></div></div><div class="bars">`;
-  for (const p of st.pools) {
-    html += `<div class="bar${ui.pool === p.id ? ' on' : ''}" data-pool="${p.id}"><span class="nm">${pnameHTML(p.id)}</span>
-      <span class="tr"><i style="width:${a[p.id] / max * 100}%;background:${GRAD[p.id]}"></i>${b[p.id] ? `<u style="left:calc(${b[p.id] / max * 100}% - 1px)"></u>` : ''}</span>
-      <span class="v">${yuan0(a[p.id])}<small>上月 ${yuan0(b[p.id])}</small></span></div>`;
+    <div>本月收入<b>${yuan0(inc(cur))}</b><em>上月 ${yuan0(inc(prev))}</em></div></div>`;
+  const shown = [...st.pools, ...st.all.filter(p => p.archived && (a[p.id] || b[p.id]))];          // 已刪除的卡，這兩個月有支出的也列出來
+  if (!shown.length) return html + '<div class="legend">還沒有卡片。</div>';
+  const nmw = clamp(Math.max(...shown.map(p => [...pname(p.id)].reduce((w, ch) => w + (ch.charCodeAt(0) < 256 ? 8.5 : 15), 4))), 64, 128);   // 名稱欄跟著最長的名字變寬
+  html += `<div class="bars" style="--nmw:${Math.ceil(nmw)}px">`;
+  for (const p of shown) {
+    const va = a[p.id] || 0, vb = b[p.id] || 0;
+    html += `<div class="bar${ui.pool === p.id ? ' on' : ''}${p.archived ? ' gone' : ''}" data-pool="${p.id}"><span class="nm">${pnameHTML(p.id)}</span>
+      <span class="tr"><i style="width:${va / max * 100}%;background:${grad(p.id)}"></i>${vb ? `<u style="left:calc(${vb / max * 100}% - 1px)"></u>` : ''}</span>
+      <span class="v">${yuan0(va)}<small>上月 ${yuan0(vb)}</small></span></div>`;
     if (ui.pool === p.id) {
       const by = {}; for (const e of cur) if (e.kind === 'expense' && e.lines[0].pool_id === p.id) { const k = e.tag || '未分類'; by[k] = (by[k] || 0) - e.lines[0].amount; }
       const rows = Object.entries(by).sort((x, y) => y[1] - x[1]), tm = Math.max(1, ...rows.map(r => r[1]));
-      html += `<div class="tagbars">${rows.length ? rows.map(([k, v]) => `<div>${esc(k)}<span><i style="width:${v / tm * 100}%;background:${SOLID[p.id]}"></i></span><b>${yuan0(v)}</b></div>`).join('') : '<div style="color:var(--muted)">這個月沒有支出</div>'}</div>`;
+      html += `<div class="tagbars">${rows.length ? rows.map(([k, v]) => `<div>${esc(k)}<span><i style="width:${v / tm * 100}%;background:${solid(p.id)}"></i></span><b>${yuan0(v)}</b></div>`).join('') : '<div style="color:var(--muted)">這個月沒有支出</div>'}</div>`;
     }
   }
   return html + `</div><div class="legend">長條是本月支出，細線是上月位置。點一個池可以看標籤明細。</div>`;
@@ -691,12 +850,13 @@ function drawDesk(animate) {
   const pane = $('desk'), id = sel?.p.id;
   pane.classList.toggle('has-sel', !!id);
   $('dkTitle').innerHTML = id ? pnameHTML(id) : `${monthName(st.ym)}總覽`;
-  $('dkSub').textContent = id ? `餘額 ¥${yuan(st.bal[id] || 0)}` : `五池共 ¥${yuan(Object.values(st.bal).reduce((a, b) => a + b, 0))}`;
-  $('dkBack').hidden = !id;
+  $('dkSub').textContent = id ? `餘額 ¥${yuan(st.bal[id] || 0)}` : `${countCN(st.pools.length)}池共 ¥${yuan(Object.values(st.bal).reduce((a, b) => a + b, 0))}`;
+  $('dkBack').hidden = $('dkEdit').hidden = !id;
   if (id) fillDetail(); else deskStats.draw();
   if (animate) $('dkBody').animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 320, easing: 'cubic-bezier(.2,.9,.3,1)' });
 }
 $('dkBack').onclick = () => { sel = null; layout(); };
+$('dkEdit').onclick = e => { if (sel) openSheet('card', e.currentTarget, { id: sel.p.id }); };
 document.querySelectorAll('#desk [data-page]').forEach(b => b.onclick = () => openSheet(b.dataset.page, b, { pool: selectedPool(), from: selectedPool() }));
 
 /* 依視窗寬度切換手機／電腦版面 */
@@ -713,8 +873,9 @@ DESK_MQ.addEventListener('change', () => { if (mp.t > 0) closeSheet(); applyForm
 
 /* 電腦鍵盤：數字直接輸入金額，Enter 記下，Esc 關閉，N / I / T 開面板 */
 document.addEventListener('keydown', e => {
-  if (e.metaKey || e.ctrlKey || e.altKey) return;
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && !typing && mp.t === 0 && !$('dlgWrap').classList.contains('on')) { e.preventDefault(); return undoLast(); }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === 'Escape') { if ($('dlgWrap').classList.contains('on')) return $('dlgNo').click(); if (mp.t > 0) { e.preventDefault(); return closeSheet(); } if (isDesk && sel) { sel = null; layout(); } return; }
   if (mp.t > 0 && (page === 'record' || page === 'transfer')) {
     const kp = page === 'record' ? 'rec' : 'tr', go = page === 'record' ? $('recGo') : $('trGo');
@@ -746,9 +907,8 @@ $('tagMan').addEventListener('click', async e => {
   const b = e.target.closest('[data-del]'); if (!b) return;
   try { await db.removeTag(Number(b.dataset.del)); st.tags = cleanTags(await db.tags()); drawTagMan(); } catch (err) { toast(errText(err)); }
 });
-$('topBtn').onclick = e => { if (mode === 'detail') { mode = 'stack'; layout(); } else openSheet('menu', e.currentTarget); };
-$('dRecord').onclick = e => openSheet('record', e.currentTarget, { pool: sel.p.id });
-$('dMove').onclick = e => openSheet('transfer', e.currentTarget, { from: sel.p.id });
+topBtn.onclick = () => openSheet('menu', topBtn);
+$('doneBtn').onclick = () => { if (mode === 'detail') { mode = 'stack'; layout(); } };
 $('exportBtn').onclick = async () => {
   try {
     const rows = await db.exportAll(), kinds = { income: '收入', expense: '支出', transfer: '劃轉' };
@@ -761,8 +921,8 @@ $('exportBtn').onclick = async () => {
   } catch (err) { toast(errText(err)); }
 };
 $('signOut').onclick = async () => {
-  if (isCloud) { if (!(await ask('登出', '登出後需要重新輸入電郵和密碼。', '登出'))) return; await db.signOut(); closeSheet(); showLogin(); }
-  else { if (!(await ask('清除演示資料', '本機上的所有流水都會刪除，五個池回到 0。', '清除', true))) return; localStorage.removeItem('pool-ledger-demo-v1'); location.reload(); }
+  if (isCloud) { if (!(await ask('登出', '登出後需要重新輸入電郵和密碼。', '登出'))) return; await db.signOut(); clearUndo(); closeSheet(); showLogin(); }
+  else { if (!(await ask('清除演示資料', '本機上的所有流水都會刪除，卡片恢復成預設的五張。', '清除', true))) return; localStorage.removeItem('pool-ledger-demo-v1'); clearUndo(); location.reload(); }
 };
 
 /* ======================= 寫入：統一處理忙碌、錯誤、刷新 ======================= */
@@ -770,28 +930,75 @@ function canWrite() { if (isCloud && !navigator.onLine) { toast('離線中，暫
 function errText(e) {
   if (e?.code === 'INSUFFICIENT') return `${pname(e.pool)}只剩 ¥${yuan(st.bal[e.pool] ?? 0)}`;
   if (e?.code === 'NOT_SIGNED_IN') { showLogin(); return '登入已過期，請重新登入'; }
+  if (e?.code === 'POOL_NOT_EMPTY') return `${pname(e.pool)}裡還有 ¥${yuan(e.after)}，先劃轉走再刪`;
+  if (e?.code === 'POOL_ARCHIVED') return '這筆流水牽涉已刪除的卡片，不能再刪';
+  if (e?.code === 'NAME_TAKEN') return '已經有一張同名的卡片';
+  if (e?.code === 'BAD_NAME') return '卡片名稱要 1 到 8 個字';
+  if (e?.code === 'TOO_MANY') return '最多 12 張卡片';
+  if (e?.code === 'BAD_POOL') return '這張卡片已經不在了';
   if (e?.code === 'AUTH') return e.detail === 'Invalid login credentials' ? '電郵或密碼不對' : e.detail || '登入失敗';
   if (e instanceof TypeError) return '連不上伺服器，請檢查網路';
   return '沒有成功：' + (e?.detail || e?.code || e?.message || '未知錯誤');
 }
-async function save(fn, okText) {
+async function save(fn, okText, undoLabel) {
   if (st.busy || !canWrite()) return; st.busy = true; document.querySelectorAll('.go').forEach(b => b.disabled = true);
   try {
-    const id = await fn(); st.newId = id; closeSheet(); await refresh(); toast(okText);
+    const id = await fn(); st.newId = id; if (undoLabel) pushUndo({ t: 'post', id, label: undoLabel }); closeSheet(); await refresh(); toast(okText);
   } catch (e) {
     toast(errText(e)); if (e?.code === 'INSUFFICIENT') refresh();
   } finally { st.busy = false; if (page === 'record') drawRecord(); if (page === 'transfer') drawTransfer(); if (page === 'income') drawIncome(); }
 }
 async function entryDialog(id) {
-  const e = st.entries.find(x => x.id === id) || [...st.cache.values()].flat().find(x => x.id === id); if (!e) return;
+  const e = findEntry(id); if (!e) return;
   const v = entryView(e), d = new Date(e.at);
   const detailTxt = e.kind === 'income' && e.lines.length > 1 ? e.lines.map(l => `${pname(l.pool_id)} +${yuan(l.amount)}`).join('、') : v.sub;
   const msg = `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}<br>${esc(detailTxt)}　<b>${v.amt}</b>${e.tag && e.note ? `<br>標籤：${esc(e.tag)}` : ''}`;
   if (!(await ask(esc(v.title), msg, '刪除這筆', true, '關閉'))) return;
   if (!canWrite()) return;
-  try { await db.remove(id); await refresh(); if (page === 'stats' && mp.t === 1) drawStats(); drawDesk(); toast('已刪除'); }
+  try { await removeEntry(id); await refresh(); if (page === 'stats' && mp.t === 1) drawStats(); drawDesk(); toast('已刪除'); }
   catch (err) { toast(err?.code === 'INSUFFICIENT' ? `刪除後${pname(err.pool)}會變成負數，先把錢劃轉回來再刪` : errText(err)); }
 }
+
+/* ======================= 撤銷：這台裝置上最近 3 次操作 =======================
+   記一筆／收入／劃轉、刪除流水、卡片的新增／編輯／刪除，做完都會記一筆「怎麼還原」進 undoStack（最多 3 筆，存在 localStorage，關掉再開還在）。
+   撤銷就是做相反的事，所以一樣受「不准為負」等規則約束：做不到就提示原因，那一步留在原處。只能撤銷，沒有重做。 */
+const UNDO_KEY = 'pool-ledger-undo-' + db.mode, UNDO_MAX = 3;
+let undoStack = []; try { undoStack = JSON.parse(localStorage.getItem(UNDO_KEY)) || []; } catch {}
+function saveUndo() { try { localStorage.setItem(UNDO_KEY, JSON.stringify(undoStack)); } catch {} undoBtn.classList.toggle('off', !undoStack.length); }
+function pushUndo(op) { undoStack.push(op); while (undoStack.length > UNDO_MAX) undoStack.shift(); saveUndo(); }
+function clearUndo() { undoStack = []; saveUndo(); }
+const findEntry = id => st.entries.find(x => x.id === id) || [...st.cache.values()].flat().find(x => x.id === id);
+async function removeEntry(id) {                     // 刪除流水，並記下怎麼補回來
+  const e = findEntry(id); await db.remove(id);
+  if (e) { const v = entryView(e); pushUndo({ t: 'del', oldId: id, e: { kind: e.kind, lines: e.lines.map(l => ({ pool: l.pool_id, amount: l.amount })), note: e.note, tag: e.tag, at: e.at }, label: `刪除流水：${v.title} ${v.amt}` }); }
+}
+function undoErrText(e) {
+  if (e?.code === 'INSUFFICIENT') return `撤銷不了：${pname(e.pool)}的錢已經用掉，撤銷後會變成負數`;
+  if (e?.code === 'POOL_NOT_EMPTY') return `撤銷不了：${pname(e.pool)}裡已經有錢，先劃轉走`;
+  if (e?.code === 'POOL_ARCHIVED') return '撤銷不了：牽涉的卡片已經刪除';
+  if (e?.code === 'NAME_TAKEN') return '撤銷不了：已經有一張同名的卡片';
+  if (e?.code === 'NOT_FOUND' || e?.code === 'BAD_POOL') return '這一步已經不存在，不用撤銷了';
+  return errText(e);
+}
+async function undoLast() {
+  const op = undoStack[undoStack.length - 1], n = undoStack.length;
+  if (!op) return toast('沒有可以撤銷的操作');
+  if (st.busy || !st.ready || !canWrite()) return;
+  if (!(await ask('撤銷上一步？', `${esc(op.label)}${n > 1 ? `<br><small>之後還可以再撤銷 ${n - 1} 步</small>` : ''}`, '撤銷'))) return;
+  if (st.busy) return; st.busy = true;
+  try {
+    if (op.t === 'post') await db.remove(op.id);
+    else if (op.t === 'del') { const nid = await db.post(op.e.kind, op.e.lines, op.e.note, op.e.tag, op.e.at); for (const o of undoStack) if (o.t === 'post' && o.id === op.oldId) o.id = nid; st.newId = nid; }   // 補回來的流水是新編號，更早那一步若指著舊編號要跟著改
+    else if (op.t === 'addPool') await db.removePool(op.id);
+    else if (op.t === 'editPool') await db.updatePool(op.id, op.name, op.color);
+    else if (op.t === 'delPool') await db.restorePool(op.id);
+    undoStack.pop(); saveUndo(); await refresh(); if (page === 'stats' && mp.t === 1) drawStats(); toast('已撤銷　' + op.label);
+  } catch (e) {
+    if (e?.code === 'NOT_FOUND' || e?.code === 'BAD_POOL') { undoStack.pop(); saveUndo(); }       // 那筆已經不在了（例如在另一台裝置刪掉）：這一步作廢
+    toast(undoErrText(e)); refresh().catch(() => {});
+  } finally { st.busy = false; }
+}
+undoBtn.onclick = undoLast; saveUndo();
 
 /* ======================= 對話框、提示 ======================= */
 function ask(title, msg, okText = '確定', danger = false, noText = '取消') {
@@ -810,9 +1017,8 @@ function renderToast() { toastEl.style.transform = `translate3d(-50%,${ty.v}px,0
 /* ======================= 資料載入 ======================= */
 const CACHE_KEY = 'pool-ledger-snapshot';
 function applyData(d, animate) {
-  const first = !st.pools.length;
-  st.pools = d.pools; st.bal = d.bal; st.tags = cleanTags(d.tags); st.entries = d.entries; st.ym = d.ym;
-  if (first || cards.length !== st.pools.length) buildCards();
+  st.all = d.pools; st.pools = d.pools.filter(p => !p.archived); st.bal = d.bal; st.tags = cleanTags(d.tags); st.entries = d.entries; st.ym = d.ym;
+  if (sigOf(st.pools) !== poolSig) buildCards();
   for (const c of cards) animate ? c.num.to(st.bal[c.p.id] || 0, SP(.9, 1)) : c.num.set(st.bal[c.p.id] || 0);
   totals(); fillRecent(); fillDetail(); drawDesk(); kick();
 }

@@ -7,21 +7,24 @@ class LedgerError extends Error {
   constructor(code, info = {}) { super(code); this.code = code; Object.assign(this, info); }
 }
 function parseDbError(msg) {
-  const m = /INSUFFICIENT:(\w+):(-?\d+)/.exec(msg || '');
-  if (m) return new LedgerError('INSUFFICIENT', { pool: m[1], after: Number(m[2]) });
-  for (const c of ['NOT_SIGNED_IN', 'BAD_LINES', 'BAD_POOL', 'BAD_AMOUNT', 'NOT_FOUND', 'BAD_KIND'])
+  const m = /(INSUFFICIENT|POOL_NOT_EMPTY):(\w+):(-?\d+)/.exec(msg || '');
+  if (m) return new LedgerError(m[1], { pool: m[2], after: Number(m[3]) });
+  for (const c of ['NOT_SIGNED_IN', 'BAD_LINES', 'BAD_POOL', 'BAD_AMOUNT', 'NOT_FOUND', 'BAD_KIND', 'BAD_NAME', 'NAME_TAKEN', 'TOO_MANY', 'POOL_ARCHIVED'])
     if ((msg || '').includes(c)) return new LedgerError(c);
   return new LedgerError('UNKNOWN', { detail: msg });
 }
+/* pools() 回傳所有卡，包含已刪除的（archived：流水還要靠它顯示名稱）；addPool / updatePool / removePool / restorePool 管理卡片 */
 const monthRange = ym => {           // 'YYYY-MM' → 當地時間的 [起, 迄)
   const [y, m] = ym.split('-').map(Number);
   return [new Date(y, m - 1, 1), new Date(y, m, 1)];
 };
 
+/* 第一次使用時預設的五張卡；之後卡片由用戶自己增、刪、改名 */
 const DEFAULT_POOLS = [
-  { id: 'food', name: '吃飯池', sort: 1 }, { id: 'ai', name: 'ai池', sort: 2 }, { id: 'team', name: '團建池', sort: 3 },
-  { id: 'misc', name: '雜項池', sort: 4 }, { id: 'save', name: '存款池', sort: 5 },
+  { id: 'food', name: '吃飯池', sort: 1, color: 'green' }, { id: 'ai', name: 'ai池', sort: 2, color: 'indigo' }, { id: 'team', name: '團建池', sort: 3, color: 'wine' },
+  { id: 'misc', name: '雜項池', sort: 4, color: 'graphite' }, { id: 'save', name: '存款池', sort: 5, color: 'gold' },
 ];
+const MAX_POOLS = 12, MAX_NAME = 8;
 const DEFAULT_TAGS = { food: ['正餐', '零食', '水'], ai: ['訂閱', 'API'], team: ['團建', '請客'], misc: ['日用', '文具'], save: [] };
 
 /* ---------------- 本機演示 ---------------- */
@@ -34,11 +37,12 @@ class LocalDB {
       for (const p of DEFAULT_POOLS) DEFAULT_TAGS[p.id].forEach((n, i) => this.s.tags.push({ id: this.s.seq++, pool_id: p.id, name: n, sort: i + 1 }));
       this._save();
     }
+    if (!this.s.pools) { this.s.pools = DEFAULT_POOLS.map(p => ({ ...p, archived: false })); this._save(); }   // 舊版演示資料沒有這個欄位
   }
   _save() { localStorage.setItem(this.key, JSON.stringify(this.s)); }
   _balances(entries = this.s.entries) {
-    const b = Object.fromEntries(DEFAULT_POOLS.map(p => [p.id, 0]));
-    for (const e of entries) for (const l of e.lines) b[l.pool_id] += l.amount;
+    const b = Object.fromEntries(this.s.pools.map(p => [p.id, 0]));
+    for (const e of entries) for (const l of e.lines) b[l.pool_id] = (b[l.pool_id] || 0) + l.amount;
     return b;
   }
   _check(entries, pools) {
@@ -47,7 +51,36 @@ class LocalDB {
   }
   async session() { return { user: { email: '本機演示' } }; }
   async signIn() {} async signOut() {}
-  async pools() { return DEFAULT_POOLS.map(p => ({ ...p })); }
+  async pools() { return this.s.pools.map(p => ({ ...p })).sort((a, b) => a.sort - b.sort); }
+  _live(id) { return this.s.pools.find(p => p.id === id && !p.archived); }
+  _name(name, except) {
+    const nm = String(name ?? '').trim();
+    if ([...nm].length < 1 || [...nm].length > MAX_NAME) throw new LedgerError('BAD_NAME');
+    if (this.s.pools.some(p => !p.archived && p.name === nm && p.id !== except)) throw new LedgerError('NAME_TAKEN');
+    return nm;
+  }
+  async addPool(name, color = '') {
+    const nm = this._name(name);
+    if (this.s.pools.filter(p => !p.archived).length >= MAX_POOLS) throw new LedgerError('TOO_MANY');
+    const id = 'p' + (this.s.seq++);
+    this.s.pools.push({ id, name: nm, sort: Math.max(0, ...this.s.pools.map(p => p.sort)) + 1, color, archived: false });
+    this._save(); return id;
+  }
+  async updatePool(id, name, color) {
+    const p = this._live(id); if (!p) throw new LedgerError('BAD_POOL');
+    p.name = this._name(name, id); if (color != null) p.color = color; this._save();
+  }
+  async removePool(id) {
+    const p = this._live(id); if (!p) throw new LedgerError('BAD_POOL');
+    const b = this._balances()[id] || 0; if (b !== 0) throw new LedgerError('POOL_NOT_EMPTY', { pool: id, after: b });
+    p.archived = true; this._save();
+  }
+  async restorePool(id) {
+    const p = this.s.pools.find(x => x.id === id && x.archived); if (!p) throw new LedgerError('BAD_POOL');
+    this._name(p.name, id);
+    if (this.s.pools.filter(x => !x.archived).length >= MAX_POOLS) throw new LedgerError('TOO_MANY');
+    p.archived = false; this._save();
+  }
   async balances() { return this._balances(); }
   async tags() { return this.s.tags.map(t => ({ ...t })).sort((a, b) => a.sort - b.sort); }
   async entries(ym) {
@@ -57,6 +90,7 @@ class LocalDB {
   }
   async post(kind, lines, note = '', tag = '', at = new Date()) {
     validate(kind, lines);
+    if (lines.some(l => !this._live(l.pool))) throw new LedgerError('BAD_POOL');
     const e = { id: this.s.seq++, kind, at: new Date(at).toISOString(), note, tag, lines: lines.map(l => ({ pool_id: l.pool, amount: l.amount })) };
     const next = [...this.s.entries, e];
     this._check(next, [...new Set(lines.map(l => l.pool))]);
@@ -64,6 +98,7 @@ class LocalDB {
   }
   async remove(id) {
     const e = this.s.entries.find(x => x.id === id); if (!e) throw new LedgerError('NOT_FOUND');
+    if (e.lines.some(l => !this._live(l.pool_id))) throw new LedgerError('POOL_ARCHIVED');
     const next = this.s.entries.filter(x => x.id !== id);
     this._check(next, e.lines.map(l => l.pool_id));
     this.s.entries = next; this._save();
@@ -79,7 +114,7 @@ class LocalDB {
 function validate(kind, lines) {
   const amts = lines.map(l => l.amount);
   if (amts.some(a => !Number.isInteger(a) || a === 0)) throw new LedgerError('BAD_AMOUNT');
-  if (lines.some(l => !DEFAULT_POOLS.some(p => p.id === l.pool))) throw new LedgerError('BAD_POOL');
+  if (lines.some(l => !l.pool)) throw new LedgerError('BAD_POOL');
   const sum = amts.reduce((a, b) => a + b, 0);
   if (kind === 'income' && (lines.length < 1 || amts.some(a => a < 0))) throw new LedgerError('BAD_LINES');
   if (kind === 'expense' && (lines.length !== 1 || sum >= 0)) throw new LedgerError('BAD_LINES');
@@ -119,7 +154,11 @@ class CloudDB {
     return j;
   }
   _rpc(fn, args) { return this._req(`/rest/v1/rpc/${fn}`, { method: 'POST', body: JSON.stringify(args) }); }
-  async pools() { return this._req('/rest/v1/pools?select=id,name,sort&order=sort'); }
+  async pools() { return this._req('/rest/v1/pools?select=id,name,sort,color,archived&order=sort'); }
+  async addPool(name, color = '') { return this._rpc('add_pool', { p_name: name, p_color: color }); }
+  async updatePool(id, name, color = null) { await this._rpc('update_pool', { p_id: id, p_name: name, p_color: color }); }
+  async removePool(id) { await this._rpc('delete_pool', { p_id: id }); }
+  async restorePool(id) { await this._rpc('restore_pool', { p_id: id }); }
   async balances() {
     const rows = await this._req('/rest/v1/balances?select=pool_id,balance');
     return Object.fromEntries(rows.map(r => [r.pool_id, Number(r.balance)]));
