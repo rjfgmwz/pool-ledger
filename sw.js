@@ -1,7 +1,7 @@
 // 離線殼：聯網時一律先拿最新檔案（拿到就順便更新快取），只有離線或網路失敗才用快取。
-// 這樣改了設定或更新程式，下次打開馬上生效，不會被舊快取卡住。
-const VERSION = 'v2';
-const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'db.js', 'config.js', 'manifest.webmanifest',
+// 這樣更新了程式，下次打開馬上生效，不會被舊快取卡住；沒有網路時照常能用。
+const VERSION = 'v3';
+const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'db.js', 'manifest.webmanifest',
   'fonts/ChironSungHK-SB.woff2', 'fonts/ChironHeiHK-R.woff2', 'fonts/ChironHeiHK-SB.woff2', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
@@ -11,7 +11,7 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
-  if (e.request.method !== 'GET' || u.origin !== location.origin) return;   // Supabase 請求不經過這裡
+  if (e.request.method !== 'GET' || u.origin !== location.origin) return;   // 只管自己網站的檔案
   const isFont = u.pathname.includes('/fonts/') || u.pathname.includes('/icons/');
   e.respondWith(caches.open(VERSION).then(async c => {
     if (isFont) {                       // 字型、圖示很少變：快取優先
